@@ -101,7 +101,7 @@ dataset_id = "ACCOUNT/PRIVATE-DATASET"
 | `paths.checkout` | 保存最新上传副本和已固定快照的本地缓存目录，工具会按需创建。 |
 | `repository.dataset_id` | 私有数据集 ID，格式为 `OWNER/DATASET`。 |
 | `repository.branch` | 两台机器共用的备份分支，默认 `main`。 |
-| `repository.keep` | 分支最新提交中保留的快照目录数，默认 `5`。 |
+| `repository.keep` | `backup` 成功后在分支上保留的快照目录数，默认 `5`。 |
 | `repository.timestamp_utc_offset_minutes` | 快照时间戳的 UTC 偏移，默认 `0`；UTC+8 可填 `480`。共用分支的机器应保持一致。 |
 
 配置文件中的路径可以使用 `~`；其他相对路径均相对于配置文件所在目录解析。各数据目录必须独立、互不嵌套，并使用实体目录。正式切换要求 `formal_home`、`test_home`、`backup_root` 位于**同一文件系统**，`checkout` 可以放在其他文件系统。请预留完整目标机器配置副本、多份临时会话副本和缓存快照的空间。
@@ -152,7 +152,7 @@ Latest local snapshot: .../latest/codex-hf-YYYYMMDD-HHMMSS
 
 快照保留规则如下。
 
-- 分支最新提交按时间戳保留最新的 `repository.keep` 个快照目录。旧快照仍保存在数据集的提交历史中，可以按名称选择，并继续占用 Hugging Face 存储额度。
+- `backup` 成功后，分支按时间戳保留最新的 `repository.keep` 份快照，`merge` 生成的快照也计入。`merge` 上传时跳过清理，因此数量可以暂时超过上限。比如 `keep = 5`、分支上已有 6 份，下次 `backup` 会新增 1 份、移除最旧的 2 份，回到 5 份。移除的快照仍在数据集的提交历史中，可以按名称选择，并继续占用 Hugging Face 存储额度。
 - 上传成功后，本地缓存的 `latest/` 目录只保存刚上传的快照。上传失败时，之前可见的快照仍在。如果上传已成功、只是本地刷新失败，错误信息会明确说明已上传。
 - 下载过的快照按提交和快照名保存在 `paths.checkout/.pinned`，会逐渐累积。数据集分支的保留设置不会清理这个本地缓存。
 
@@ -172,18 +172,15 @@ Latest local snapshot: .../latest/codex-hf-YYYYMMDD-HHMMSS
 <a id="merge"></a>
 ### 合并两份快照
 
-两台机器的 `backup` 使用同一个私有数据集和分支，备份前把两边的 `repository.keep` 都设为至少 `2`。`merge` 自动合并该分支上最新的两份快照，将结果以 `codex-hf-YYYYMMDD-HHMMSS` 上传，并保留两份输入。
+如果两个系统或设备各自已有会话记录，而你想把两边的历史合在一起，可以用 `merge`。这在首次使用本工具时很常见。先把两边的 `repository.keep` 都设为至少 `2`，再分别执行 `backup`，上传到同一个私有数据集和分支。两边都备份成功后，运行 `merge`。它会取该分支上最新的两份快照，合并并去重，再上传为一份新的 `codex-hf-YYYYMMDD-HHMMSS` 快照。
 
 ```bash
 python codex_session_migrate.py merge
-python codex_session_migrate.py prepare
 ```
-
-等 `merge` 成功后再执行 `prepare`。它会自动选取配置分支上的最新快照。只要期间没有上传更新的快照，就会选中刚合并的结果。
 
 两边独有的会话都保留。同一会话历史相同则去重，一边只是多了后续轮次就保留较长的一版。如果同一会话的历史分叉，或数据库结构不兼容，`merge` 会在上传前停止。
 
-执行 `prepare` 后，照常用恢复 skill 和 `test` 验收。合并快照保留原始的 Windows 和 Linux 工作区路径，由 `repair` 映射到目标机。从较旧快照导入的会话可能需要在目标机重新归入项目或分组。
+合并快照与普通备份使用相同格式，并保留原始的 Windows 和 Linux 工作区路径。从较旧快照导入的会话可能需要在目标机重新归入项目或分组。
 
 ### 1. 准备隔离副本
 

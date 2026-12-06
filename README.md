@@ -99,7 +99,7 @@ Keep `paths.checkout` pointed at your existing local backup folder. Hugging Face
 | `paths.checkout` | Local cache for the latest upload and pinned snapshots. The toolkit creates it when needed. |
 | `repository.dataset_id` | Private dataset ID in `OWNER/DATASET` form. |
 | `repository.branch` | Shared backup branch; default `main`. |
-| `repository.keep` | Number of snapshot directories retained at the branch tip; default `5`. |
+| `repository.keep` | Number of snapshot directories retained at the branch tip after `backup`; default `5`. |
 | `repository.timestamp_utc_offset_minutes` | Snapshot timestamp offset; default `0` (UTC). Use `480` for UTC+8. Keep it consistent across machines sharing a branch. |
 
 Configuration paths may use `~`; other relative paths are resolved from the configuration file's directory. Use separate, non-overlapping physical data directories. Promotion requires `formal_home`, `test_home`, and `backup_root` on the **same filesystem**; `checkout` may be elsewhere. Allow space for a complete destination-profile copy, several temporary session copies, and cached snapshots.
@@ -150,7 +150,7 @@ The command uploads the snapshot to the configured dataset branch. Record its na
 
 Snapshot retention works as follows:
 
-- The branch tip keeps the newest `repository.keep` snapshot directories by timestamp. Older snapshots stay in the dataset's revision history, continue to count toward Hugging Face storage, and can still be selected by name.
+- A successful `backup` keeps the newest `repository.keep` snapshot directories on the branch by timestamp, including snapshots created by `merge`. A `merge` upload skips pruning, so the branch can temporarily exceed the limit until the next successful `backup`. With `keep = 5`, a branch with six snapshots goes back to five when the next `backup` uploads one and removes the two oldest. Removed snapshots remain in the dataset's revision history, where they can still be selected by name and continue to count toward Hugging Face storage.
 - After a successful upload, the `latest/` directory in the local cache contains the snapshot just uploaded. A failed upload leaves the previous visible snapshot available. If upload succeeds but local refresh fails, the error explicitly says it was uploaded.
 - Downloaded snapshots accumulate in `paths.checkout/.pinned`, keyed by commit and snapshot name. The branch retention setting does not clean this local cache.
 
@@ -170,18 +170,15 @@ Use `merge` to place both histories in one snapshot. It keeps the rollout chains
 <a id="merge"></a>
 ### Merge two snapshots
 
-Run `backup` on both machines into the same private dataset and branch. Set `repository.keep` to at least `2` on both machines before backing up. `merge` combines the two newest snapshots on that branch and uploads the result as `codex-hf-YYYYMMDD-HHMMSS`, keeping both inputs.
+Use `merge` when two systems or devices already have their own chat histories and you want to combine them. This is common the first time you use the toolkit. Set `repository.keep` to at least `2` on both systems, then run `backup` separately on each into the same private dataset and branch. Once both uploads succeed, run `merge`. It combines the two newest snapshots on the branch and uploads a new `codex-hf-YYYYMMDD-HHMMSS` snapshot with duplicates removed.
 
 ```bash
 python codex_session_migrate.py merge
-python codex_session_migrate.py prepare
 ```
-
-Run `prepare` after `merge` succeeds. It selects the latest snapshot on the configured branch, which is the merge result unless another newer snapshot has been uploaded.
 
 A thread found in only one snapshot is kept. Identical histories with the same thread ID are deduplicated. If one history just adds turns, the longer version is kept. Diverged histories or incompatible database schemas stop the merge before upload.
 
-After `prepare`, follow the usual restore skill and `test` steps below. The merged snapshot retains the original workspace paths for `repair` to map. Threads imported from the older snapshot may need to be added back to projects or sections on the destination.
+The merged snapshot uses the same format as a regular backup and retains the original Windows and Linux workspace paths. Threads imported from the older snapshot may need to be added back to projects or sections on the destination.
 
 ### 1. Prepare an isolated copy
 
