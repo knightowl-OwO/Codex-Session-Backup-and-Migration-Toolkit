@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 Back up local Codex chats to a private Hugging Face dataset, then restore a selected snapshot on another machine. The destination repairs and verifies an isolated copy before you choose whether to make it active.
 
-**A migration replaces the destination's session history with one snapshot. It does not merge histories.** Keep destination-only chats independently if you need them. Project files and external chat attachments require a separate backup.
+**Promotion replaces the destination's session history with one snapshot.** To combine two histories first, see [Merge two snapshots](#merge). Project files and external chat attachments require a separate backup.
 
 ## Start here
 
@@ -148,15 +148,40 @@ Latest local snapshot: .../latest/codex-hf-YYYYMMDD-HHMMSS
 
 The command uploads the snapshot to the configured dataset branch. Record its name if you intend to migrate that exact backup. **If you only wanted a backup, you are done.**
 
-Retention has two separate effects:
+Snapshot retention works as follows:
 
 - The branch tip keeps the newest `repository.keep` snapshot directories by timestamp. Older snapshots stay in the dataset's revision history, continue to count toward Hugging Face storage, and can still be selected by name.
 - After a successful upload, the `latest/` directory in the local cache contains the snapshot just uploaded. A failed upload leaves the previous visible snapshot available. If upload succeeds but local refresh fails, the error explicitly says it was uploaded.
+- Downloaded snapshots accumulate in `paths.checkout/.pinned`, keyed by commit and snapshot name. The branch retention setting does not clean this local cache.
 
 <a id="migration"></a>
 ## Migration — destination machine
 
-Complete setup and the source backup first. Preserve destination-only chats independently before proceeding. The flow is **prepare → repair → check → inspect → promote**; stop before promotion if you only want to inspect a copy.
+Complete setup and the source backup first. The flow is **prepare → repair → check → inspect → promote**. Stop before promotion if you only want to inspect a copy.
+
+### Before the first migration: preserve both histories
+
+`prepare` replaces the test copy with the selected snapshot's session data. The active history on the destination stays in place until `promote`, which replaces it with the tested history and saves the old session data in a local rollback backup. A later promotion can remove that rollback backup.
+
+For a Windows-to-Linux migration where both machines already have chats, run `backup` separately on Windows and Linux and record both snapshot names. Keep an independent copy of each snapshot outside locations subject to automatic cleanup. To inspect only the Windows chats while keeping the Linux history active, pass the Windows snapshot name explicitly to `prepare` and stop before `promote`.
+
+Use `merge` to place both histories in one snapshot. It keeps the rollout chains, session index, and database rows consistent. Copying only `sessions/` leaves out the archived logs and indexes that Codex uses to read the histories.
+
+<a id="merge"></a>
+### Merge two snapshots
+
+Run `backup` on both machines into the same private dataset and branch. Set `repository.keep` to at least `2` on both machines before backing up. `merge` combines the two newest snapshots on that branch and uploads the result as `codex-hf-YYYYMMDD-HHMMSS`, keeping both inputs.
+
+```bash
+python codex_session_migrate.py merge
+python codex_session_migrate.py prepare
+```
+
+Run `prepare` after `merge` succeeds. It selects the latest snapshot on the configured branch, which is the merge result unless another newer snapshot has been uploaded.
+
+A thread found in only one snapshot is kept. Identical histories with the same thread ID are deduplicated. If one history just adds turns, the longer version is kept. Diverged histories or incompatible database schemas stop the merge before upload.
+
+After `prepare`, follow the usual restore skill and `test` steps below. The merged snapshot retains the original workspace paths for `repair` to map. Threads imported from the older snapshot may need to be added back to projects or sections on the destination.
 
 ### 1. Prepare an isolated copy
 
@@ -176,7 +201,7 @@ python codex_session_migrate.py prepare codex-hf-YYYYMMDD-HHMMSS
 
 Existing `codex-git-YYYYMMDD-HHMMSS` snapshots and their receipts are still supported.
 
-The Hugging Face download read timeout defaults to 120 seconds. Set `HF_HUB_DOWNLOAD_TIMEOUT` in your terminal to override it.
+For `prepare` and `merge`, Hugging Face file metadata requests default to 60 seconds and download reads to 120 seconds. Override them with `HF_HUB_ETAG_TIMEOUT` and `HF_HUB_DOWNLOAD_TIMEOUT`.
 
 Success prints `Preparing <snapshot> from <commit>` and `Prepared test copy: <path>`. Keep that exact path. The receipt `.session-restore.json` records the snapshot name and full Hugging Face commit ID. Repair and verification use the local pinned snapshot, so later branch updates do not change this copy's baseline. **Do not rerun `prepare` as a generic fix for a repair error.**
 
@@ -225,6 +250,10 @@ python codex_session_migrate.py promote
 ```
 
 Success prints `Promoted ...` and `Previous formal data: <backup path>`, then launches the active home. Use `promote --no-launch` to keep the desktop closed. Record the backup path and any file-by-file fallback message. Read [Rollback](#rollback) before relying on that backup.
+
+After `promote` succeeds and you have checked the active history, you can manually delete the `.pinned/` and `latest/` cache directories under `paths.checkout` to free disk space. This only removes local snapshot copies. The Hugging Face dataset, active home, and rollback backup under `paths.backup_root` are separate. You can leave the `checkout` directory itself in place. The next `prepare` downloads the selected snapshot again.
+
+Keep a snapshot's `.pinned/` cache while you still need it for `repair` or a fresh `test --check-only` on a prepared copy. Wait for any toolkit command using the cache to finish before deleting it.
 
 <a id="workspace-map"></a>
 ## Manual workspace mapping
@@ -286,12 +315,14 @@ Successful promotion cleans recognized migration staging and launch logs, and re
 | --- | --- |
 | Missing configuration | Run from the toolkit root with `config.toml`, or pass the same `--config` to every command. |
 | Hugging Face authentication, missing dataset, or no remote snapshots | Run `hf auth whoami`, check the dataset ID, visibility, and token permissions, then run a successful source backup before destination `prepare`. |
-| Backup branch changed during upload | Retry `backup` to load the current branch state. |
+| Hugging Face reports that a snapshot is unavailable in the local cache during download | Check the accompanying `Hugging Face download of ... failed` line, when present, for the underlying error type and HTTP status. Use it to distinguish a network or server failure from an access issue. |
+| Dataset branch changed during upload | Retry `backup` or `merge` to use the current branch state. `merge` selects the two newest snapshots again. |
 | Source files missing or changing | Verify the selected home and required databases. Quit Codex and retry backup. Do not create empty replacement databases. |
 | Missing app-server or wrong client | Use the CLI bundled with the destination desktop via `--app-server`; check the GUI launch path separately, especially after an app update. |
 | Compressed logs cannot be read | Install `zstandard` with the Python interpreter running the toolkit, or provide `zstd` on `PATH`. |
 | Missing workspaces or invalid mappings | Generate/review the plan. Choose the intended existing absolute directories or explicitly confirm history-only entries. |
 | Test copy in use, unreadable process home, or a lock error | Close the relevant desktop instance; inspect `status`. On Windows/macOS, check that `psutil` is installed. |
+| `repair` reports `WinError 5` while moving `sessions` or `archived_sessions` | On Windows, close all File Explorer windows and tabs showing the test copy (default `~/.codex_copy`) or its subfolders before running `repair`. Retry with the same test home and workspace map. |
 | Copy already opened or test marker no longer matches | Use `test --reopen` for an unchanged accepted baseline. Preserve new work before any repair that resets the copy. |
 | Unsupported schema, missing segment, invalid offset, or history mismatch | Stop at the first concrete error. Keep the pinned snapshot and receipt; resolve compatibility/data causes rather than editing logs or databases. |
 | Promotion filesystem or file-lock error | Verify the three promotion locations share a filesystem; close applications using the reported paths. Preserve recovery data if rollback was incomplete. |
@@ -304,6 +335,7 @@ For diagnosis, record the command, OS, client version, snapshot/commit, and firs
 | Command | Effect |
 | --- | --- |
 | `backup` | Read active sessions and upload a snapshot to the private dataset. |
+| `merge` | Combine the two newest dataset snapshots and upload the result. |
 | `prepare [snapshot]` | Download the selected snapshot and replace the isolated test copy. |
 | `repair --plan` | Inspect the pinned snapshot; optionally generate a private mapping draft. |
 | `repair [--map PATH]` | Repair, verify, and replace the test copy's session layer. |

@@ -23,6 +23,7 @@ from codex_session_common import (
     check_database, connect, directory_lock, is_redirected, load_config, rollout_relative,
 )
 from hf_snapshot_repository import HuggingFaceRepository
+from merge_codex_snapshots import merge
 from prepare_codex_copy import capture_runtime_links, install_runtime_links, stage_copy
 from restore_rollouts import Snapshot, catalog_rows, records, workspace_fields
 from restore_snapshot import RECEIPT, pin, remove_scratch, repair, verify
@@ -50,6 +51,7 @@ def prepare(config, version):
     require_formal(config)
     # The Hub reads this setting when it imports its download constants.
     os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "120")
+    os.environ.setdefault("HF_HUB_ETAG_TIMEOUT", "60")
     repo = HuggingFaceRepository(config)
     with directory_lock(config.formal), directory_lock(config.test_lock), directory_lock(repo.path):
         desktop = Desktop(config)
@@ -672,6 +674,8 @@ def run(args, config, config_file):
         case "backup":
             require_formal(config)
             backup(config)
+        case "merge":
+            merge(config)
         case "prepare":
             prepare(config, args.version)
         case "repair":
@@ -736,6 +740,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, parents=[config_option])
     commands = parser.add_subparsers(dest="action")
     commands.add_parser("backup", parents=[config_option], help="Create and upload a formal session snapshot.")
+    commands.add_parser("merge", parents=[config_option], help="Merge and upload the two newest dataset snapshots.")
     prepare_parser = commands.add_parser("prepare", parents=[config_option], help="Fetch a snapshot into the test copy.")
     prepare_parser.add_argument("version", nargs="?")
     prepare_parser.add_argument("--replace", action="store_true", help=argparse.SUPPRESS)

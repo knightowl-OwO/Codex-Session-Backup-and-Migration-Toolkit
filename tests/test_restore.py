@@ -152,15 +152,16 @@ class Snapshots(unittest.TestCase):
         self.dest = self.root / "dest"
         session_copy(self.source, self.dest)
 
-    def test_prepare_sets_download_timeout_before_initializing_hub(self):
-        setting = "HF_HUB_DOWNLOAD_TIMEOUT"
-        for override, expected in (({}, "120"), ({setting: "240"}, "240")):
+    def test_prepare_sets_hub_timeouts_before_initializing_hub(self):
+        download, metadata = "HF_HUB_DOWNLOAD_TIMEOUT", "HF_HUB_ETAG_TIMEOUT"
+        overrides = {download: "240", metadata: "90"}
+        for override, expected in (({}, ("120", "60")), (overrides, ("240", "90"))):
             with self.subTest(override=override), patch.dict(os.environ, clear=True), \
                     patch.object(cli, "HuggingFaceRepository") as repository:
                 os.environ.update(override)
 
                 def check_timeout(_config):
-                    self.assertEqual(os.environ[setting], expected)
+                    self.assertEqual((os.environ[download], os.environ[metadata]), expected)
                     raise RuntimeError("stop before download")
 
                 repository.side_effect = check_timeout
@@ -963,10 +964,10 @@ class RealClient(unittest.TestCase):
             cli.main(repair)
             cli.main(repair)
             cli.main([*args, "test", "--check-only"])
-            with patch.object(cli.Desktop, "stop") as stop, patch.object(cli.Desktop, "command", return_value=["gui"]), \
+            with patch.object(cli.Desktop, "stop_for_restart") as stop, patch.object(cli.Desktop, "command", return_value=["gui"]), \
                     patch.object(cli.Desktop, "launch_test") as launch:
                 cli.main([*args, "test"])
-                stop.assert_called_once()
+                self.assertEqual(stop.call_count, 2 if os.name == "nt" else 1)
                 launch.assert_called_once_with(["gui"])
             model = Snapshot(prepared)
             result = read_probe(model, SERVER, root / "paged", size=1, resume=True)
@@ -982,13 +983,15 @@ class RealClient(unittest.TestCase):
             with database(model.home / cli.DATABASES[1]) as db:
                 db.execute("UPDATE thread_items SET item_json=replace(item_json,?,?) WHERE thread_id=?",
                            ("Fixture turn 402", "Altered turn 402", LAST))
-            with patch.object(cli.Desktop, "stop") as stop, patch.object(cli.Desktop, "launch_test") as launch:
+            with patch.object(cli.Desktop, "stop_for_restart") as stop, \
+                    patch.object(cli.Desktop, "command", return_value=["gui"]), \
+                    patch.object(cli.Desktop, "launch_test") as launch:
                 with self.assertRaisesRegex(SystemExit, "test marker no longer matches"):
                     cli.main([*args, "test"])
                 (prepared / cli.TEST_MARKER).unlink()
                 with self.assertRaisesRegex(SystemExit, "history mismatch"):
                     cli.main([*args, "test", "--check-only"])
-                stop.assert_not_called()
+                self.assertEqual(stop.call_count, int(os.name == "nt"))
                 launch.assert_not_called()
             # Repair from the pin again, promote, reopen the history after cleanup, then prepare afresh.
             cli.main(repair)

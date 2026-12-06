@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from backup_codex_sessions import backup
-from huggingface_hub.errors import RemoteEntryNotFoundError
+from huggingface_hub.errors import LocalEntryNotFoundError, RemoteEntryNotFoundError
 from codex_session_common import Config, SESSION_FILES
 from hf_snapshot_repository import HuggingFaceRepository, download_staging, filesystem_path
 from restore_snapshot import pin, provenance
@@ -93,6 +93,23 @@ class HuggingFaceSnapshots(unittest.TestCase):
                 with download_staging(self.repo.path):
                     raise ValueError("validation failed")
         self.assertIn("cleanup failed", caught.exception.__notes__[0])
+
+    def test_download_reports_wrapped_hub_failure_without_request_details(self):
+        cause = OSError("private request URL")
+        cause.response = SimpleNamespace(status_code=503)
+        error = LocalEntryNotFoundError("Not cached")
+        error.__cause__ = cause
+        self.repo.api.list_repo_tree.return_value = [
+            SimpleNamespace(path=f"{FIRST}/{path}", blob_id="a" * 40) for path in SESSION_FILES
+        ]
+        pinned = self.repo.pinned_snapshot(HEAD, FIRST)
+        with patch("huggingface_hub.snapshot_download", side_effect=error):
+            with self.assertRaises(LocalEntryNotFoundError) as caught:
+                self.repo.download(HEAD, FIRST, pinned)
+        self.assertEqual(caught.exception.__notes__, [
+            f"Hugging Face download of {FIRST} failed (OSError, HTTP 503).",
+        ])
+        self.assertFalse(pinned.exists())
 
     @unittest.skipUnless(os.name == "nt", "Windows long paths")
     def test_download_validates_and_cleans_long_paths_then_extracts_short_cache(self):

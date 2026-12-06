@@ -4,7 +4,7 @@
 
 将本机 Codex 聊天备份到 Hugging Face 私有数据集，再把选定快照恢复到另一台机器。目标机器会先修复并验证隔离副本，由你决定是否将其切换为正式使用的数据。
 
-**一次迁移会用一个快照替换目标机器的会话历史，不会合并两边的历史。** 如果需要保留目标机器独有的聊天，请另行备份。项目文件和独立保存的聊天附件也需要单独备份。
+**正式切换会用一份快照替换目标机器的会话历史。** 如需先合并两台机器的历史，见[合并两份快照](#merge)。项目文件和独立保存的聊天附件需要单独备份。
 
 ## 从这里开始
 
@@ -150,15 +150,40 @@ Latest local snapshot: .../latest/codex-hf-YYYYMMDD-HHMMSS
 
 命令会把快照上传到配置的数据集分支。如果需要迁移这一次备份，请记下快照名。**如果你只想备份，到此即可。**
 
-保留机制分为两部分：
+快照保留规则如下。
 
 - 分支最新提交按时间戳保留最新的 `repository.keep` 个快照目录。旧快照仍保存在数据集的提交历史中，可以按名称选择，并继续占用 Hugging Face 存储额度。
 - 上传成功后，本地缓存的 `latest/` 目录只保存刚上传的快照。上传失败时，之前可见的快照仍在。如果上传已成功、只是本地刷新失败，错误信息会明确说明已上传。
+- 下载过的快照按提交和快照名保存在 `paths.checkout/.pinned`，会逐渐累积。数据集分支的保留设置不会清理这个本地缓存。
 
 <a id="migration"></a>
 ## 迁移流程——目标机器
 
-先完成准备工作和源机器备份，并另行保留目标机器独有的聊天。流程是：**准备副本 → 修复 → 验证 → 人工查看 → 正式切换**。如果只想查看副本，可以停在正式切换之前。
+先完成准备工作和源机器备份。迁移流程为 **准备副本 → 修复 → 验证 → 人工查看 → 正式切换**。如果只想查看副本，可以停在正式切换之前。
+
+### 首次迁移前保留两边的会话
+
+`prepare` 用选定快照的会话数据替换测试副本。到了 `promote`，目标机器的正式会话才会换成测试副本里的会话，原有会话会保存在本地回滚备份中。再次正式切换时，这份回滚备份可能被自动清理。
+
+例如，从 Windows 迁往已有聊天的 Linux 时，先在两台机器上分别执行 `backup`，记下两份快照的名字，并在自动清理范围之外各保留一份独立副本。如果只想查看 Windows 的聊天，同时继续使用 Linux 的正式历史，在 Linux 上执行 `prepare` 时传入 Windows 快照名，并停在 `promote` 之前。
+
+要把两边的历史放进同一个快照，使用 `merge`。它会保持日志链、会话索引和数据库记录一致。只复制 `sessions/` 会漏掉归档日志及 Codex 读取历史所需的索引。
+
+<a id="merge"></a>
+### 合并两份快照
+
+两台机器的 `backup` 使用同一个私有数据集和分支，备份前把两边的 `repository.keep` 都设为至少 `2`。`merge` 自动合并该分支上最新的两份快照，将结果以 `codex-hf-YYYYMMDD-HHMMSS` 上传，并保留两份输入。
+
+```bash
+python codex_session_migrate.py merge
+python codex_session_migrate.py prepare
+```
+
+等 `merge` 成功后再执行 `prepare`。它会自动选取配置分支上的最新快照。只要期间没有上传更新的快照，就会选中刚合并的结果。
+
+两边独有的会话都保留。同一会话历史相同则去重，一边只是多了后续轮次就保留较长的一版。如果同一会话的历史分叉，或数据库结构不兼容，`merge` 会在上传前停止。
+
+执行 `prepare` 后，照常用恢复 skill 和 `test` 验收。合并快照保留原始的 Windows 和 Linux 工作区路径，由 `repair` 映射到目标机。从较旧快照导入的会话可能需要在目标机重新归入项目或分组。
 
 ### 1. 准备隔离副本
 
@@ -178,7 +203,7 @@ python codex_session_migrate.py prepare codex-hf-YYYYMMDD-HHMMSS
 
 已有的 `codex-git-YYYYMMDD-HHMMSS` 快照和恢复收据仍可使用。
 
-Hugging Face 下载的读取超时默认为 120 秒。可在终端中设置 `HF_HUB_DOWNLOAD_TIMEOUT` 来覆盖默认值。
+`prepare` 和 `merge` 的 Hugging Face 文件元数据请求超时默认为 60 秒，下载读取超时为 120 秒。可分别通过 `HF_HUB_ETAG_TIMEOUT` 和 `HF_HUB_DOWNLOAD_TIMEOUT` 覆盖。
 
 成功时会输出 `Preparing <snapshot> from <commit>` 和 `Prepared test copy: <path>`。请保存这个准确路径。副本中的 `.session-restore.json` 记录快照名和完整的 Hugging Face 提交 ID。修复和验证使用本地固定快照，之后分支更新不会改变本次恢复基线。**不要把重新运行 `prepare` 当作修复报错的通用方法。**
 
@@ -227,6 +252,10 @@ python codex_session_migrate.py promote
 ```
 
 成功时会输出 `Promoted ...` 和 `Previous formal data: <backup path>`，然后启动正式数据目录。使用 `promote --no-launch` 可以保持桌面关闭。请记下备份路径，以及是否出现逐文件切换的回退提示；依赖这份备份前先阅读[回滚说明](#rollback)。
+
+`promote` 成功并确认正式会话可用后，可以手动删除 `paths.checkout` 下的 `.pinned/` 和 `latest/` 来腾出空间，`checkout` 根目录可以留着。清理只删除本地快照副本，Hugging Face 数据集、正式目录和 `paths.backup_root` 下的回滚备份都在各自的位置。下次 `prepare` 会重新下载选定的快照。
+
+如果仍要对某个已准备的副本执行 `repair` 或重新做完整的 `test --check-only`，请保留对应的 `.pinned/` 缓存。等使用缓存的工具命令全部结束后再清理。
 
 <a id="workspace-map"></a>
 ## 手动配置工作目录映射
@@ -288,12 +317,14 @@ python codex_session_migrate.py test --check-only
 | --- | --- |
 | 找不到配置文件 | 在含有 `config.toml` 的工具根目录运行，或为每条命令传入同一个 `--config`。 |
 | Hugging Face 认证失败、找不到数据集或没有快照 | 运行 `hf auth whoami`，核对数据集 ID、可见性和令牌权限。目标机器执行 `prepare` 前，先在源机器完成一次备份。 |
-| 上传期间备份分支发生变化 | 重新运行 `backup`，读取分支的最新状态。 |
+| Hugging Face 下载时提示本地缓存中没有快照 | 如果同时输出 `Hugging Face download of ... failed`，可查看该行的底层错误类型和 HTTP 状态码，判断是网络、服务端还是访问权限问题。 |
+| 上传期间数据集分支发生变化 | 重新运行 `backup` 或 `merge` 以使用当前分支状态。`merge` 会重新选取最新两份快照。 |
 | 源文件缺失或持续变化 | 核对正式目录及必需数据库，退出 Codex 后重试备份，不要创建空数据库代替缺失文件。 |
 | 找不到 app-server 或客户端不匹配 | 用 `--app-server` 指定目标桌面随附的 CLI，并单独检查 GUI 启动路径，尤其是在应用更新后。 |
 | 无法读取压缩日志 | 使用运行工具的同一个 Python 安装 `zstandard`，或在 `PATH` 提供 `zstd`。 |
 | 缺少项目目录或映射无效 | 生成并检查规划结果，选择正确且已存在的绝对目录，或明确确认仅查看历史。 |
 | 测试副本仍被使用、进程目录不可读或锁定失败 | 关闭相关桌面实例，用 `status` 检查；Windows/macOS 同时确认已安装 `psutil`。 |
+| `repair` 移动 `sessions` 或 `archived_sessions` 时出现 `WinError 5`（拒绝访问） | 在 Windows 上，运行 `repair` 前，关闭文件资源管理器中打开测试副本（默认 `~/.codex_copy`）或其子目录的所有窗口和标签页。使用同一测试副本和工作区映射重试。 |
 | 副本已被桌面打开，或测试标记不再匹配 | 已验收基线未变时使用 `test --reopen`；任何会重置副本的修复前，先保留新工作。 |
 | 不支持的数据库结构、缺少日志分段、字节偏移无效或历史不一致 | 停在首个具体错误，保留固定快照和恢复凭据，处理兼容性或数据原因，不要手改日志和数据库。 |
 | 正式切换的文件系统或文件占用错误 | 核对三个切换位置位于同一文件系统，并关闭占用所报路径的应用。回退不完整时保留恢复数据。 |
@@ -306,6 +337,7 @@ python codex_session_migrate.py test --check-only
 | 命令 | 作用 |
 | --- | --- |
 | `backup` | 读取正式会话，将快照上传到私有数据集。 |
+| `merge` | 合并数据集最新两份快照并上传结果。 |
 | `prepare [snapshot]` | 下载选定的快照并替换隔离测试副本。 |
 | `repair --plan` | 检查固定快照，可选生成私有映射草稿。 |
 | `repair [--map PATH]` | 修复、验证并替换测试副本的会话层。 |

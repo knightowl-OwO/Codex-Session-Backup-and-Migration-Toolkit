@@ -133,6 +133,7 @@ class HuggingFaceRepository:
 
     def download(self, revision, name, pinned):
         from huggingface_hub import snapshot_download
+        from huggingface_hub.errors import LocalEntryNotFoundError
 
         files = {}
         for entry in self.api.list_repo_tree(
@@ -146,10 +147,20 @@ class HuggingFaceRepository:
             raise ValueError(f"Snapshot {name} is missing required session files.")
         filesystem_path(pinned.parent).mkdir(parents=True, exist_ok=True)
         with download_staging(self.path) as root:
-            snapshot_download(
-                self.repo_id, repo_type="dataset", revision=revision, local_dir=root,
-                allow_patterns=f"{name}/**", endpoint=ENDPOINT, token=True,
-            )
+            try:
+                snapshot_download(
+                    self.repo_id, repo_type="dataset", revision=revision, local_dir=root,
+                    allow_patterns=f"{name}/**", endpoint=ENDPOINT, token=True,
+                )
+            except LocalEntryNotFoundError as error:
+                cause = error.__cause__
+                if cause is not None:
+                    detail = type(cause).__name__
+                    status = getattr(getattr(cause, "response", None), "status_code", None)
+                    if status is not None:
+                        detail += f", HTTP {status}"
+                    error.add_note(f"Hugging Face download of {name} failed ({detail}).")
+                raise
             downloaded = root / name
             for path in downloaded.rglob("*"):
                 if path.is_file() and path.relative_to(root).as_posix() not in files:
@@ -158,8 +169,8 @@ class HuggingFaceRepository:
                 validate_file(root / path, entry)
             downloaded.rename(filesystem_path(pinned))
 
-    def publish(self, snapshot):
-        head = self.head()
+    def publish(self, snapshot, *, parent=None, retain_inputs=False):
+        head = self.head() if parent is None else parent
         latest = self.path / "latest"
         if (latest.resolve() != latest or
                 (latest.exists() and (not latest.is_dir() or any(
@@ -173,7 +184,10 @@ class HuggingFaceRepository:
         existing = self.names(head)
         if name in existing:
             raise RuntimeError(f"Snapshot already exists: {name}")
-        expired = sorted([*existing, name], key=snapshot_order)[:-self.config.keep]
+        ranked = sorted([*existing, name], key=snapshot_order)
+        if name != ranked[-1] and retain_inputs:
+            raise ValueError("The merged snapshot timestamp is older than an input. Check the clock and UTC offset.")
+        expired = [] if retain_inputs else ranked[:-self.config.keep]
         if name in expired:
             raise ValueError("The snapshot timestamp precedes the retained backups. Check the clock and UTC offset.")
         operations = [
@@ -183,7 +197,8 @@ class HuggingFaceRepository:
         operations.extend(CommitOperationDelete(path, is_folder=True) for path in expired)
         self.api.create_commit(
             self.repo_id, operations=operations, repo_type="dataset", revision=self.config.branch,
-            parent_commit=head, commit_message=f"Back up Codex sessions {name}",
+            parent_commit=head,
+            commit_message=f"{'Merge' if retain_inputs else 'Back up'} Codex sessions {name}",
         )
         try:
             return self.show_snapshot(snapshot)
