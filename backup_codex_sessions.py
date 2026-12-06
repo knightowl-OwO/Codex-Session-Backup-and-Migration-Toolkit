@@ -83,7 +83,7 @@ def backup(config):
     with directory_lock(config.formal), directory_lock(repo.path):
         repo.check_cache_location()
         repo.path.mkdir(parents=True, exist_ok=True)
-        name = f"codex-git-{config.timestamp()}"
+        name = f"codex-hf-{config.timestamp()}"
         print(f"Taking a snapshot of {config.formal}", flush=True)
         for attempt in range(3):
             with TemporaryDirectory(prefix=".snapshot-", dir=repo.path) as staging:

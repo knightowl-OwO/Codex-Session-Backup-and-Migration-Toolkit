@@ -393,7 +393,8 @@ def cleanup_after_promotion(config, references):
                         config.dedicated_copy and entry.name == legacy_lock and entry.stat().st_size == 0):
                     entry.unlink()
                 elif (config.dedicated_copy and entry.is_file()
-                      and re.fullmatch(r"workspace-map-codex-git-[0-9]{8}-[0-9]{6}\.json", entry.name)):
+                      and entry.suffix == ".json" and entry.stem.startswith("workspace-map-")
+                      and SNAPSHOT_NAME.fullmatch(entry.stem.removeprefix("workspace-map-"))):
                     destination = root.parent / entry.name
                     if not destination.exists():
                         os.link(entry, destination)  # Same filesystem, fail rather than overwrite.
@@ -784,6 +785,8 @@ def main(argv=None):
         else:
             run(args, load_config(config_file), config_file)
     except COMMAND_ERRORS as error:
+        for note in getattr(error, "__notes__", ()):
+            print(note, file=sys.stderr)
         sys.exit(f"ERROR: {error}")
     except KeyboardInterrupt:
         sys.exit("Interrupted.")

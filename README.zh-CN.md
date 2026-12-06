@@ -145,7 +145,7 @@ python codex_session_migrate.py backup
 成功时，最后会输出类似路径：
 
 ```text
-Latest local snapshot: .../latest/codex-git-YYYYMMDD-HHMMSS
+Latest local snapshot: .../latest/codex-hf-YYYYMMDD-HHMMSS
 ```
 
 命令会把快照上传到配置的数据集分支。如果需要迁移这一次备份，请记下快照名。**如果你只想备份，到此即可。**
@@ -171,8 +171,10 @@ python codex_session_migrate.py prepare
 如果要指定某次快照，改为传入它的名称：
 
 ```bash
-python codex_session_migrate.py prepare codex-git-YYYYMMDD-HHMMSS
+python codex_session_migrate.py prepare codex-hf-YYYYMMDD-HHMMSS
 ```
+
+已有的 `codex-git-YYYYMMDD-HHMMSS` 快照和恢复收据仍可使用。
 
 成功时会输出 `Preparing <snapshot> from <commit>` 和 `Prepared test copy: <path>`。请保存这个准确路径。副本中的 `.session-restore.json` 记录快照名和完整的 Hugging Face 提交 ID。修复和验证使用本地固定快照，之后分支更新不会改变本次恢复基线。**不要把重新运行 `prepare` 当作修复报错的通用方法。**
 

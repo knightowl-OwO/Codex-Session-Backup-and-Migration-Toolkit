@@ -143,7 +143,7 @@ python codex_session_migrate.py backup
 Success ends with a path like:
 
 ```text
-Latest local snapshot: .../latest/codex-git-YYYYMMDD-HHMMSS
+Latest local snapshot: .../latest/codex-hf-YYYYMMDD-HHMMSS
 ```
 
 The command uploads the snapshot to the configured dataset branch. Record its name if you intend to migrate that exact backup. **If you only wanted a backup, you are done.**
@@ -169,8 +169,10 @@ python codex_session_migrate.py prepare
 To choose a specific snapshot instead, pass its name:
 
 ```bash
-python codex_session_migrate.py prepare codex-git-YYYYMMDD-HHMMSS
+python codex_session_migrate.py prepare codex-hf-YYYYMMDD-HHMMSS
 ```
+
+Existing `codex-git-YYYYMMDD-HHMMSS` snapshots and their receipts are still supported.
 
 Success prints `Preparing <snapshot> from <commit>` and `Prepared test copy: <path>`. Keep that exact path. The receipt `.session-restore.json` records the snapshot name and full Hugging Face commit ID. Repair and verification use the local pinned snapshot, so later branch updates do not change this copy's baseline. **Do not rerun `prepare` as a generic fix for a repair error.**
 

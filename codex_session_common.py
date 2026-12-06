@@ -18,7 +18,7 @@ import tomllib
 
 PROJECT = Path(__file__).resolve().parent
 DEFAULT_CONFIG = PROJECT / "config.toml"
-SNAPSHOT_NAME = re.compile(r"codex-git-[0-9]{8}-[0-9]{6}")
+SNAPSHOT_NAME = re.compile(r"codex-(?:hf|git)-[0-9]{8}-[0-9]{6}")
 COMMIT_ID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 HF_DATASET_ID = re.compile(r"[\w.-]+/[\w.-]+", re.ASCII)
 LOG_DIRECTORIES = ("sessions", "archived_sessions")

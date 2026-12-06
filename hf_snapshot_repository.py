@@ -1,7 +1,9 @@
 """Store and retrieve session snapshots in a private Hugging Face dataset."""
 
 import hashlib
+import os
 import shutil
+from contextlib import contextmanager
 from functools import cached_property
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,6 +12,37 @@ from codex_session_common import COMMIT_ID, SESSION_FILES, SNAPSHOT_NAME, is_red
 
 
 ENDPOINT = "https://huggingface.co"
+
+
+def snapshot_order(name):
+    return name.split("-", 2)[2], name
+
+
+def filesystem_path(path):
+    """Use the same Windows path syntax for downloads, validation and cleanup."""
+    if os.name != "nt":
+        return path
+    text = str(path.absolute())
+    if text.startswith("\\\\?\\"):
+        return path
+    if text.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + text[2:])
+    return Path("\\\\?\\" + text)
+
+
+@contextmanager
+def download_staging(checkout):
+    scratch = TemporaryDirectory(prefix=".download-", dir=filesystem_path(checkout))
+    try:
+        yield Path(scratch.name)
+    except BaseException as failure:
+        try:
+            scratch.cleanup()
+        except OSError as error:
+            failure.add_note(f"Could not clean download staging {scratch.name}: {error}")
+        raise
+    else:
+        scratch.cleanup()
 
 
 class HuggingFaceRepository:
@@ -35,14 +68,15 @@ class HuggingFaceRepository:
         return info.sha
 
     def names(self, revision):
-        return sorted(
+        names = (
             entry.path for entry in self.api.list_repo_tree(self.repo_id, revision=revision, repo_type="dataset")
             if SNAPSHOT_NAME.fullmatch(entry.path) and not hasattr(entry, "blob_id")
         )
+        return sorted(names, key=snapshot_order)
 
     def select(self, name):
         if name is not None and not SNAPSHOT_NAME.fullmatch(name):
-            raise ValueError("Specify a snapshot named codex-git-YYYYMMDD-HHMMSS.")
+            raise ValueError("Specify codex-hf-YYYYMMDD-HHMMSS or an existing codex-git snapshot name.")
         head = self.head()
         choices = self.names(head)
         if name is None:
@@ -74,9 +108,19 @@ class HuggingFaceRepository:
         if not COMMIT_ID.fullmatch(revision) or not SNAPSHOT_NAME.fullmatch(name):
             raise ValueError("Invalid pinned Hugging Face snapshot")
         self.check_cache_location()
-        pinned = self.path / ".pinned" / self.repo_id / revision / name
+        cache = self.path / ".pinned"
+        key = hashlib.sha256(f"{self.repo_id}\n{revision}\n{name}".encode("utf-8")).hexdigest()
+        pinned = cache / key
         if pinned.resolve() != pinned:
             raise ValueError(f"Redirected snapshot cache path: {pinned}")
+        if pinned.exists():
+            return pinned
+        # Existing receipts refer to the snapshot identity rather than a cache path.
+        legacy = cache / self.repo_id / revision / name
+        if legacy.resolve() != legacy:
+            raise ValueError(f"Redirected snapshot cache path: {legacy}")
+        if legacy.is_dir():
+            return legacy
         return pinned
 
     def extract(self, revision, name, staging):
@@ -84,7 +128,7 @@ class HuggingFaceRepository:
         if not pinned.is_dir():
             self.download(revision, name, pinned)
         target = staging / name
-        shutil.copytree(pinned, target, symlinks=True)
+        shutil.copytree(filesystem_path(pinned), filesystem_path(target), symlinks=True)
         return target
 
     def download(self, revision, name, pinned):
@@ -100,9 +144,8 @@ class HuggingFaceRepository:
                 files[entry.path] = entry
         if any(f"{name}/{path}" not in files for path in SESSION_FILES):
             raise ValueError(f"Snapshot {name} is missing required session files.")
-        pinned.parent.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(prefix=".download-", dir=pinned.parent) as temp:
-            root = Path(temp)
+        filesystem_path(pinned.parent).mkdir(parents=True, exist_ok=True)
+        with download_staging(self.path) as root:
             snapshot_download(
                 self.repo_id, repo_type="dataset", revision=revision, local_dir=root,
                 allow_patterns=f"{name}/**", endpoint=ENDPOINT, token=True,
@@ -113,7 +156,7 @@ class HuggingFaceRepository:
                     path.unlink()
             for path, entry in files.items():
                 validate_file(root / path, entry)
-            downloaded.rename(pinned)
+            downloaded.rename(filesystem_path(pinned))
 
     def publish(self, snapshot):
         head = self.head()
@@ -130,7 +173,7 @@ class HuggingFaceRepository:
         existing = self.names(head)
         if name in existing:
             raise RuntimeError(f"Snapshot already exists: {name}")
-        expired = sorted([*existing, name])[:-self.config.keep]
+        expired = sorted([*existing, name], key=snapshot_order)[:-self.config.keep]
         if name in expired:
             raise ValueError("The snapshot timestamp precedes the retained backups. Check the clock and UTC offset.")
         operations = [
