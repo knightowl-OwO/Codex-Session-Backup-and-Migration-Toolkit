@@ -1,4 +1,4 @@
-"""Configuration, locking, Git and SQLite for session migration."""
+"""Configuration, locking and SQLite for session migration."""
 
 import os
 import re
@@ -9,7 +9,7 @@ import sys
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 if sys.version_info < (3, 11):
     sys.exit("Codex session migration requires Python 3.11 or newer.")
@@ -20,6 +20,8 @@ import tomllib
 PROJECT = Path(__file__).resolve().parent
 DEFAULT_CONFIG = PROJECT / "config.toml"
 SNAPSHOT_NAME = re.compile(r"codex-git-[0-9]{8}-[0-9]{6}")
+COMMIT_ID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+HF_DATASET_ID = re.compile(r"[\w.-]+/[\w.-]+", re.ASCII)
 LOG_DIRECTORIES = ("sessions", "archived_sessions")
 DATABASES = ("state_5.sqlite", "thread_history_1.sqlite", "sqlite/codex.db")
 SESSION_FILES = ("session_index.jsonl", *DATABASES)
@@ -37,6 +39,7 @@ class Config:
     utc_offset_minutes: int
     desktop_command: tuple[str, ...] = ()
     process_names: tuple[str, ...] = ()
+    repo_id: str | None = None
 
     @property
     def dedicated_copy(self):
@@ -90,7 +93,8 @@ def load_config(file):
     formal = path("formal_home", Path.home() / ".codex")
     test = path("test_home", formal.parent / ".codex_copy" / ".codex")
     backups = path("backup_root", formal.parent / ".codex-backups")
-    checkout = path("checkout", file.parent / "session-backup-checkout")
+    repo_id = repo.get("repo_id")
+    checkout = path("checkout", file.parent / ("session-backup-cache" if repo_id else "session-backup-checkout"))
     test_runtime = test.with_name(test.name + "-runtime")
     history_view = formal.with_name(formal.name + "-history-view")
     directories = (formal, test, test_runtime, history_view, backups, checkout)
@@ -102,11 +106,18 @@ def load_config(file):
                 raise ValueError(f"Data directories must be separate: {left} and {right}")
 
     remote = repo.get("url")
+    if repo_id is not None:
+        if (not isinstance(repo_id, str) or not HF_DATASET_ID.fullmatch(repo_id)
+                or any(part in (".", "..") for part in repo_id.split("/"))):
+            raise ValueError("Set repository.repo_id to OWNER/PRIVATE-DATASET.")
+        if remote is not None:
+            raise ValueError("Use repository.repo_id for Hugging Face or repository.url for Git.")
+        remote = f"https://huggingface.co/datasets/{repo_id}"
     branch = repo.get("branch", "main")
     keep = repo.get("keep", 5)
     offset = repo.get("timestamp_utc_offset_minutes", 0)
     if not isinstance(remote, str) or not remote.strip():
-        raise ValueError("Set repository.url to the private backup repository.")
+        raise ValueError("Set repository.repo_id to the private Hugging Face dataset.")
     if not isinstance(branch, str) or not branch or branch.startswith("-") or branch == "HEAD":
         raise ValueError("Set repository.branch to a Git branch name.")
     if type(keep) is not int or keep < 1:
@@ -118,7 +129,25 @@ def load_config(file):
     for key, value in (("command", command), ("process_names", names)):
         if not isinstance(value, list) or any(not isinstance(item, str) or not item.strip() for item in value):
             raise ValueError(f"desktop.{key} must be an array of nonempty strings.")
-    return Config(formal, test, backups, checkout, remote, branch, keep, offset, tuple(command), tuple(names))
+    return Config(formal, test, backups, checkout, remote, branch, keep, offset,
+                  tuple(command), tuple(names), repo_id)
+
+
+def snapshot_member(name, raw_path):
+    relative = PurePosixPath(raw_path)
+    if (len(relative.parts) < 2 or relative.parts[0] != name or ".." in relative.parts
+            or any("\\" in part or ":" in part for part in relative.parts)):
+        raise ValueError(f"Invalid snapshot path: {raw_path}")
+    remainder = relative.parts[1:]
+    if remainder[0] not in (*LOG_DIRECTORIES, "sqlite", *SESSION_FILES):
+        return None
+    if os.name == "nt" and any(PureWindowsPath(part).is_reserved() or part.endswith((".", " "))
+                              for part in relative.parts):
+        raise ValueError(f"Snapshot path is incompatible with Windows: {relative}")
+    if ("/".join(remainder) not in SESSION_FILES
+            and not (remainder[0] in LOG_DIRECTORIES and len(remainder) > 1)):
+        raise ValueError(f"Unexpected snapshot entry: {relative}")
+    return relative
 
 
 def is_redirected(metadata):

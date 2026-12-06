@@ -2,7 +2,6 @@
 
 import json
 import os
-import re
 import shutil
 import stat
 import subprocess
@@ -13,8 +12,10 @@ from tempfile import TemporaryDirectory, mkdtemp
 
 from codex_desktop import Desktop
 from codex_session_common import (
-    DATABASES, LOG_DIRECTORIES, SESSION_FILES, SNAPSHOT_NAME, Repository, backup_database, connect, directory_lock,
+    COMMIT_ID, DATABASES, LOG_DIRECTORIES, SESSION_FILES, SNAPSHOT_NAME, Repository,
+    backup_database, connect, directory_lock,
 )
+from hf_snapshot_repository import HuggingFaceRepository
 from restore_client import app_server, compare_history, history
 from restore_rollouts import (
     Snapshot, Workspaces, local_directory, recover_interrupted_tail, relocate, rewrite_logs, update_indexes,
@@ -39,7 +40,8 @@ def remove_scratch(path):
 
 
 def pin(repo, revision, name, home):
-    repo.git("update-ref", f"refs/codex-session-restore/{revision}", revision)
+    if not isinstance(repo, HuggingFaceRepository):
+        repo.git("update-ref", f"refs/codex-session-restore/{revision}", revision)
     receipt = {"format": 1, "commit": revision, "snapshot": name, "origin": repo.config.remote}
     (home / RECEIPT).write_text(json.dumps(receipt) + "\n", encoding="utf-8")
 
@@ -50,9 +52,14 @@ def provenance(config):
         raise ValueError("Missing prepared snapshot receipt. Run prepare with this version of the toolkit.")
     info = json.loads(f.read_text(encoding="utf-8"))
     if (not isinstance(info, dict) or info.get("format") != 1 or info.get("origin") != config.remote
-            or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", str(info.get("commit")))
+            or not COMMIT_ID.fullmatch(str(info.get("commit")))
             or not SNAPSHOT_NAME.fullmatch(str(info.get("snapshot")))):
         raise ValueError("Unknown or incompatible prepared snapshot receipt. Run prepare again.")
+    if config.repo_id:
+        repo = HuggingFaceRepository(config)
+        if not repo.pinned_snapshot(info["commit"], info["snapshot"]).is_dir():
+            raise ValueError(f"Missing pinned snapshot {info['commit']} in the backup cache; run prepare again")
+        return repo, info
     repo = Repository(config)
     if repo.output("remote", "get-url", "origin") != config.remote:
         raise ValueError("Prepared snapshot origin differs from the backup checkout")

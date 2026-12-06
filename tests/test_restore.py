@@ -152,7 +152,7 @@ class Snapshots(unittest.TestCase):
 
     def test_prepare_installs_runtime_links_after_publishing_final_home(self):
         config = SimpleNamespace(
-            formal=self.source, test=self.dest, test_lock=self.root / "lock",
+            formal=self.source, test=self.dest, test_lock=self.root / "lock", repo_id=None,
             scratch_prefix=lambda operation: f".{operation}-",
         )
         repo = SimpleNamespace(path=self.root / "repo", fetch=lambda: None)
@@ -180,7 +180,7 @@ class Snapshots(unittest.TestCase):
 
     def test_prepare_restores_previous_home_when_runtime_link_install_fails(self):
         config = SimpleNamespace(
-            formal=self.source, test=self.dest, test_lock=self.root / "lock",
+            formal=self.source, test=self.dest, test_lock=self.root / "lock", repo_id=None,
             scratch_prefix=lambda operation: f".{operation}-",
         )
         repo = SimpleNamespace(path=self.root / "repo", fetch=lambda: None)
@@ -212,7 +212,7 @@ class Snapshots(unittest.TestCase):
 
     def test_prepare_restores_previous_home_when_publication_fails(self):
         config = SimpleNamespace(
-            formal=self.source, test=self.dest, test_lock=self.root / "lock",
+            formal=self.source, test=self.dest, test_lock=self.root / "lock", repo_id=None,
             scratch_prefix=lambda operation: f".{operation}-",
         )
         repo = SimpleNamespace(path=self.root / "repo", fetch=lambda: None)
@@ -896,7 +896,7 @@ class RealClient(unittest.TestCase):
             receipt = (prepared / ".session-restore.json").read_bytes()
             mapping.write_text(json.dumps({WINDOWS: "unconfirmed/relative/path"}))
             with self.assertRaisesRegex(SystemExit, "existing absolute local directory"):
-                cli.main(repair)
+                cli.main([*repair, "--keep-staging"])
             self.assertEqual((prepared / ".session-restore.json").read_bytes(), receipt)
             self.assertTrue(list(prepared.parent.glob(".session-repair-*")))
             mapping.write_text(json.dumps({WINDOWS: None}))
@@ -923,8 +923,11 @@ class RealClient(unittest.TestCase):
                 db.execute("UPDATE thread_items SET item_json=replace(item_json,?,?) WHERE thread_id=?",
                            ("Fixture turn 402", "Altered turn 402", LAST))
             with patch.object(cli.Desktop, "stop") as stop, patch.object(cli.Desktop, "launch_test") as launch:
-                with self.assertRaisesRegex(SystemExit, "history mismatch"):
+                with self.assertRaisesRegex(SystemExit, "test marker no longer matches"):
                     cli.main([*args, "test"])
+                (prepared / cli.TEST_MARKER).unlink()
+                with self.assertRaisesRegex(SystemExit, "history mismatch"):
+                    cli.main([*args, "test", "--check-only"])
                 stop.assert_not_called()
                 launch.assert_not_called()
             # Repair from the pin again, promote, reopen the history after cleanup, then prepare afresh.

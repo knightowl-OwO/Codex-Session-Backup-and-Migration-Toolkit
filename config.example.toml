@@ -4,11 +4,11 @@
 formal_home = "~/.codex"
 test_home = "~/.codex_copy/.codex"
 backup_root = "~/.codex-backups"
-# Local backup repository. Only the latest uploaded snapshot is checked out.
-checkout = "session-backup-checkout"
+# Local cache for the latest upload and pinned restores.
+checkout = "~/.codex-session-backup-cache"
 
 [repository]
-url = "git@github.com:ACCOUNT/PRIVATE-REPOSITORY.git"
+repo_id = "ACCOUNT/PRIVATE-DATASET"
 branch = "main"
 # Keep this many snapshot directories on the branch tip.
 keep = 5

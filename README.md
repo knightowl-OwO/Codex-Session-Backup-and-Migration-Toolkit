@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Back up local Codex chats to a private Git repository, then restore a selected snapshot on another machine. The destination repairs and verifies an isolated copy before you choose whether to make it active.
+Back up local Codex chats to a private Hugging Face dataset, then restore a selected snapshot on another machine. The destination repairs and verifies an isolated copy before you choose whether to make it active.
 
 **A migration replaces the destination's session history with one snapshot. It does not merge histories.** Keep destination-only chats independently if you need them. Project files and external chat attachments require a separate backup.
 
@@ -30,10 +30,10 @@ Back up local Codex chats to a private Git repository, then restore a selected s
 
 Before using the toolkit:
 
-- Use a **private backup repository**, separate from this public toolkit. Snapshots contain messages, tool output, local paths, and potentially secrets pasted into chats. The toolkit does not encrypt them; removing a snapshot directory does not erase its Git history.
+- Use a **private Hugging Face dataset**, separate from this public toolkit. Snapshots contain messages, tool output, local paths, and potentially secrets pasted into chats. The toolkit does not encrypt them; removing a snapshot from the dataset branch tip leaves earlier revisions available.
 - Save work before a full desktop `test` or `promote`. On Windows these commands force-close the current user's Codex and ChatGPT processes and their children. Run them in a standalone terminal outside either app.
 - `prepare` replaces the previous test copy. A successful `repair` resets its session layer to the selected snapshot. Preserve any chats created during testing before either operation.
-- After successful promotion, **only the newest local promotion backup is retained**. Older promotion backups are permanently deleted. This is separate from Git snapshot retention.
+- After successful promotion, **only the newest local promotion backup is retained**. Older promotion backups are permanently deleted. This is separate from dataset snapshot retention.
 - Internal Codex formats and desktop builds can change. Unsupported schemas, rollout layouts, or history mismatches stop restoration. Treat support for a particular OS and desktop build as something to verify on that destination.
 
 <a id="setup"></a>
@@ -41,13 +41,13 @@ Before using the toolkit:
 
 ### 1. Install prerequisites and get the toolkit
 
-Both machines need Python 3.11+ and Git. The destination also needs a working Codex desktop installation with an existing local data directory; the toolkit does not initialize a new desktop profile.
+Both machines need Python 3.11+ and `huggingface_hub`. Use Git to clone the toolkit. The destination also needs a working Codex desktop installation with an existing local data directory; the toolkit does not initialize a new desktop profile.
 
 ```bash
 git clone https://github.com/knightowl-OwO/Codex-Session-Backup-and-Migration-Toolkit.git
 cd Codex-Session-Backup-and-Migration-Toolkit
 python --version
-git --version
+python -m pip install "huggingface_hub>=1.0,<2"
 ```
 
 Use the same Python interpreter throughout. Substitute `python3` or `py -3.12` if that is how your installation starts Python 3.11+.
@@ -66,43 +66,45 @@ python -m pip install zstandard
 
 A `zstd` executable on `PATH` is also supported.
 
-### 2. Prepare a private backup repository
+### 2. Prepare a private Hugging Face dataset
 
-Create a separate private Git repository; an empty repository is fine. Configure SSH or HTTPS access on both machines. The source needs push access and a configured Git author identity (`user.name` and `user.email`); the destination needs read access.
-
-After replacing `ACCOUNT/PRIVATE-REPOSITORY`, this checks remote access without uploading a snapshot:
+Create a private dataset under your Hugging Face account. An empty dataset is fine. Sign in on each machine using a token with access to that dataset. The source needs write access and the destination needs read access.
 
 ```bash
-git ls-remote "git@github.com:ACCOUNT/PRIVATE-REPOSITORY.git"
+hf auth login
+hf auth whoami
 ```
 
-An empty remote can return no refs. Use the same repository URL and branch on both machines. Any reachable Git remote can be used.
+Use the same dataset ID and branch on both machines. [Hugging Face access tokens](https://huggingface.co/docs/hub/en/security-tokens)
 
 ### 3. Configure each machine
 
-Create a machine-local `config.toml` in the toolkit root. This is the minimal starting configuration on **each machine**; replace the repository URL:
+Create a machine-local `config.toml` in the toolkit root. Replace `ACCOUNT/PRIVATE-DATASET` with the dataset ID on **both machines**.
 
 ```toml
 [paths]
-checkout = "~/.codex-session-backup-repo"
+checkout = "~/.codex-session-backup-cache"
 
 [repository]
-url = "git@github.com:ACCOUNT/PRIVATE-REPOSITORY.git"
+repo_id = "ACCOUNT/PRIVATE-DATASET"
 ```
 
-This places the private clone outside the public toolkit. If you start from [config.example.toml](config.example.toml), change its relative `checkout` setting to a dedicated location outside the toolkit too.
+Use a dedicated cache directory outside the public toolkit. See [config.example.toml](config.example.toml) for a complete starting configuration.
+
+Existing Git-backed configurations still use `repository.url` and their original clone. To switch an existing configuration to Hugging Face, replace `url` with `repo_id` and set `paths.checkout` to a new cache directory. A test copy prepared from Git keeps its original provenance. Run `prepare` with the Hugging Face configuration when you are ready to replace that copy.
 
 | Setting | Default or purpose |
 | --- | --- |
 | `paths.formal_home` | Active Codex data directory; default `~/.codex`. `backup` reads this home. |
 | `paths.test_home` | Prepared test copy; default `~/.codex_copy/.codex`. |
 | `paths.backup_root` | Local promotion rollback storage; default `~/.codex-backups`. |
-| `paths.checkout` | Private Git clone. The example above overrides the template's relative path. The toolkit creates the clone when needed. |
+| `paths.checkout` | Local cache for the latest upload and pinned snapshots. The toolkit creates it when needed. |
+| `repository.repo_id` | Private dataset ID in `OWNER/DATASET` form. |
 | `repository.branch` | Shared backup branch; default `main`. |
 | `repository.keep` | Number of snapshot directories retained at the branch tip; default `5`. |
 | `repository.timestamp_utc_offset_minutes` | Snapshot timestamp offset; default `0` (UTC). Use `480` for UTC+8. Keep it consistent across machines sharing a branch. |
 
-Configuration paths may use `~`; other relative paths are resolved from the configuration file's directory. Use separate, non-overlapping physical data directories. Promotion requires `formal_home`, `test_home`, and `backup_root` on the **same filesystem**; `checkout` may be elsewhere. Allow space for a complete destination-profile copy, several temporary session copies, and the Git clone.
+Configuration paths may use `~`; other relative paths are resolved from the configuration file's directory. Use separate, non-overlapping physical data directories. Promotion requires `formal_home`, `test_home`, and `backup_root` on the **same filesystem**; `checkout` may be elsewhere. Allow space for a complete destination-profile copy, several temporary session copies, and cached snapshots.
 
 All commands below run from the toolkit root with its `config.toml`. For a different configuration, pass the same file to every command, for example:
 
@@ -143,15 +145,15 @@ python codex_session_migrate.py backup
 Success ends with a path like:
 
 ```text
-Latest local snapshot: .../codex-git-YYYYMMDD-HHMMSS
+Latest local snapshot: .../latest/codex-git-YYYYMMDD-HHMMSS
 ```
 
-The command pushes the snapshot to the configured remote branch. Record its name if you intend to migrate that exact backup. **If you only wanted a backup, you are done.**
+The command uploads the snapshot to the configured dataset branch. Record its name if you intend to migrate that exact backup. **If you only wanted a backup, you are done.**
 
 Retention has two separate effects:
 
-- The branch tip keeps the newest `repository.keep` snapshot directories by timestamp. Older snapshots remain in Git history and can still be selected by name. This setting does not bound `.git` disk usage.
-- After a successful upload, the local `checkout` displays only the snapshot just uploaded. A failed push leaves the previous visible snapshot available. If upload succeeds but local refresh fails, the error explicitly says it was uploaded.
+- The branch tip keeps the newest `repository.keep` snapshot directories by timestamp. Older snapshots stay in the dataset's revision history, continue to count toward Hugging Face storage, and can still be selected by name.
+- After a successful upload, the `latest/` directory in the local cache contains the snapshot just uploaded. A failed upload leaves the previous visible snapshot available. If upload succeeds but local refresh fails, the error explicitly says it was uploaded.
 
 <a id="migration"></a>
 ## Migration — destination machine
@@ -160,7 +162,7 @@ Complete setup and the source backup first. Preserve destination-only chats inde
 
 ### 1. Prepare an isolated copy
 
-Close any previous test instance. This command fetches the newest snapshot on the configured branch and replaces `test_home`:
+Close any previous test instance. This command downloads the newest snapshot from the configured dataset branch and replaces `test_home`:
 
 ```bash
 python codex_session_migrate.py prepare
@@ -172,7 +174,7 @@ To choose a specific snapshot instead, pass its name:
 python codex_session_migrate.py prepare codex-git-YYYYMMDD-HHMMSS
 ```
 
-Success prints `Preparing <snapshot> from <commit>` and `Prepared test copy: <path>`. Keep that exact path. The receipt `.session-restore.json` pins the snapshot and full Git commit; later branch updates do not change this copy's baseline. **Do not rerun `prepare` as a generic fix for a repair error.**
+Success prints `Preparing <snapshot> from <commit>` and `Prepared test copy: <path>`. Keep that exact path. The receipt `.session-restore.json` records the snapshot name and full Hugging Face commit ID. Repair and verification use the local pinned snapshot, so later branch updates do not change this copy's baseline. **Do not rerun `prepare` as a generic fix for a repair error.**
 
 ### 2. Repair and run the non-launching check
 
@@ -279,8 +281,8 @@ Successful promotion cleans recognized migration staging and launch logs, and re
 | Symptom | Check or next step |
 | --- | --- |
 | Missing configuration | Run from the toolkit root with `config.toml`, or pass the same `--config` to every command. |
-| Git authentication, author identity, or no remote snapshots | Check URL/access and the source's Git author settings. Run a successful source backup before destination `prepare`. |
-| Different origin, unpublished commits, or dirty backup checkout | Review the dedicated clone and configuration. Do not force-push or discard local changes to get past the check. |
+| Hugging Face authentication, missing dataset, or no remote snapshots | Run `hf auth whoami`, check the dataset ID, visibility, and token permissions, then run a successful source backup before destination `prepare`. |
+| Backup branch changed during upload | Retry `backup` to load the current branch state. |
 | Source files missing or changing | Verify the selected home and required databases. Quit Codex and retry backup. Do not create empty replacement databases. |
 | Missing app-server or wrong client | Use the CLI bundled with the destination desktop via `--app-server`; check the GUI launch path separately, especially after an app update. |
 | Compressed logs cannot be read | Install `zstandard` with the Python interpreter running the toolkit, or provide `zstd` on `PATH`. |
@@ -289,7 +291,6 @@ Successful promotion cleans recognized migration staging and launch logs, and re
 | Copy already opened or test marker no longer matches | Use `test --reopen` for an unchanged accepted baseline. Preserve new work before any repair that resets the copy. |
 | Unsupported schema, missing segment, invalid offset, or history mismatch | Stop at the first concrete error. Keep the pinned snapshot and receipt; resolve compatibility/data causes rather than editing logs or databases. |
 | Promotion filesystem or file-lock error | Verify the three promotion locations share a filesystem; close applications using the reported paths. Preserve recovery data if rollback was incomplete. |
-| Snapshot file exceeds 100 MiB | The current backup code rejects it, including with non-GitHub remotes. Git LFS is not an implemented restore path. Preserve the original data and choose another backup approach. |
 
 For diagnosis, record the command, OS, client version, snapshot/commit, and first error. Redact private paths and URLs before sharing; do not upload session contents or credentials. Ordinary failed repair staging is deleted by default. Use `repair --keep-staging` only when a retained candidate is specifically needed for debugging.
 
@@ -298,8 +299,8 @@ For diagnosis, record the command, OS, client version, snapshot/commit, and firs
 
 | Command | Effect |
 | --- | --- |
-| `backup` | Read active sessions; commit and push a snapshot. |
-| `prepare [snapshot]` | Fetch and replace the isolated test copy. |
+| `backup` | Read active sessions and upload a snapshot to the private dataset. |
+| `prepare [snapshot]` | Download the selected snapshot and replace the isolated test copy. |
 | `repair --plan` | Inspect the pinned snapshot; optionally generate a private mapping draft. |
 | `repair [--map PATH]` | Repair, verify, and replace the test copy's session layer. |
 | `test --check-only` | Compare history without opening the GUI; write acceptance marker. |
@@ -313,7 +314,7 @@ For diagnosis, record the command, OS, client version, snapshot/commit, and firs
 <a id="internals"></a>
 ## Verification and development
 
-The restore receipt pins a full Git commit in the local backup clone. Restoration reads committed blobs directly, avoiding checkout newline conversion and export-ignore rules. It follows rollout segment chains and validates ordinal/byte boundaries and SQLite pagination offsets. Unchanged logs and compressed frames are preserved; workspace repair uses native saved-settings overrides where possible, otherwise structured JSON edits with translated indexes.
+The restore receipt identifies a full Hugging Face commit and a local cached copy of the selected snapshot. The downloader verifies each file against the metadata for that commit before caching it. The restore process follows rollout segment chains and validates ordinal/byte boundaries and SQLite pagination offsets. Unchanged logs and compressed frames are preserved; workspace repair uses native saved-settings overrides where possible, otherwise structured JSON edits with translated indexes.
 
 Independent app-servers read disposable source and destination session candidates. Acceptance checks active/archived catalogs, titles, ordered full turn items, and message content, then exercises ordinary thread resume and server restart. An unlaunched acceptance marker avoids repeating the expensive comparison before the first GUI test; reopen checks the accepted baseline while allowing additional threads. Preparation keeps the destination's platform-specific non-session profile; repair stages only session data. These checks complement visual inspection on the actual desktop build.
 

@@ -1,0 +1,175 @@
+"""Store and retrieve session snapshots in a private Hugging Face dataset."""
+
+import hashlib
+import shutil
+from functools import cached_property
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from codex_session_common import COMMIT_ID, SESSION_FILES, SNAPSHOT_NAME, is_redirected, snapshot_member
+
+
+ENDPOINT = "https://huggingface.co"
+
+
+class HuggingFaceRepository:
+    def __init__(self, config):
+        self.config = config
+        self.path = config.checkout
+        self.repo_id = config.repo_id
+
+    @cached_property
+    def api(self):
+        try:
+            from huggingface_hub import HfApi
+        except ImportError as error:
+            raise RuntimeError("Install huggingface_hub with this Python before using a Hugging Face dataset.") from error
+        return HfApi(endpoint=ENDPOINT, token=True)
+
+    def head(self):
+        info = self.api.dataset_info(self.repo_id, revision=self.config.branch, timeout=30)
+        if info.private is not True:
+            raise ValueError(f"Use a private Hugging Face dataset for session backups: {self.repo_id}")
+        if not COMMIT_ID.fullmatch(info.sha or ""):
+            raise ValueError(f"Missing dataset revision for {self.repo_id}:{self.config.branch}")
+        return info.sha
+
+    def names(self, revision):
+        return sorted(
+            entry.path for entry in self.api.list_repo_tree(self.repo_id, revision=revision, repo_type="dataset")
+            if SNAPSHOT_NAME.fullmatch(entry.path) and not hasattr(entry, "blob_id")
+        )
+
+    def select(self, name):
+        if name is not None and not SNAPSHOT_NAME.fullmatch(name):
+            raise ValueError("Specify a snapshot named codex-git-YYYYMMDD-HHMMSS.")
+        head = self.head()
+        choices = self.names(head)
+        if name is None:
+            if not choices:
+                raise ValueError(f"No snapshot directories on {self.config.branch}.")
+            return head, choices[-1]
+        if name in choices:
+            return head, name
+        for commit in self.api.list_repo_commits(self.repo_id, revision=head, repo_type="dataset"):
+            if commit.commit_id == head:
+                continue
+            entries = self.api.get_paths_info(self.repo_id, name, revision=commit.commit_id, repo_type="dataset")
+            if any(entry.path == name and not hasattr(entry, "blob_id") for entry in entries):
+                return commit.commit_id, name
+        raise ValueError(f"Snapshot not found in {self.config.branch}: {name}")
+
+    def check_cache_location(self):
+        if (self.path.resolve() != self.path or (self.path / ".git").exists()
+                or (self.path.exists() and not self.path.is_dir())):
+            raise ValueError(f"Use a dedicated local Hugging Face backup cache in paths.checkout: {self.path}")
+
+    def pinned_snapshot(self, revision, name):
+        if not COMMIT_ID.fullmatch(revision) or not SNAPSHOT_NAME.fullmatch(name):
+            raise ValueError("Invalid pinned Hugging Face snapshot")
+        self.check_cache_location()
+        pinned = self.path / ".pinned" / self.repo_id / revision / name
+        if pinned.resolve() != pinned:
+            raise ValueError(f"Redirected snapshot cache path: {pinned}")
+        return pinned
+
+    def extract(self, revision, name, staging):
+        pinned = self.pinned_snapshot(revision, name)
+        if not pinned.is_dir():
+            self.download(revision, name, pinned)
+        target = staging / name
+        shutil.copytree(pinned, target, symlinks=True)
+        return target
+
+    def download(self, revision, name, pinned):
+        from huggingface_hub import snapshot_download
+
+        files = {}
+        for entry in self.api.list_repo_tree(
+            self.repo_id, path_in_repo=name, recursive=True, revision=revision, repo_type="dataset",
+        ):
+            if not hasattr(entry, "blob_id"):
+                continue
+            if snapshot_member(name, entry.path) is not None:
+                files[entry.path] = entry
+        if any(f"{name}/{path}" not in files for path in SESSION_FILES):
+            raise ValueError(f"Snapshot {name} is missing required session files.")
+        pinned.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix=".download-", dir=pinned.parent) as temp:
+            root = Path(temp)
+            snapshot_download(
+                self.repo_id, repo_type="dataset", revision=revision, local_dir=root,
+                allow_patterns=f"{name}/**", endpoint=ENDPOINT, token=True,
+            )
+            downloaded = root / name
+            for path in downloaded.rglob("*"):
+                if path.is_file() and path.relative_to(root).as_posix() not in files:
+                    path.unlink()
+            for path, entry in files.items():
+                validate_file(root / path, entry)
+            downloaded.rename(pinned)
+
+    def publish(self, snapshot):
+        head = self.head()
+        latest = self.path / "latest"
+        if (latest.resolve() != latest or
+                (latest.exists() and (not latest.is_dir() or any(
+                    not entry.is_dir() or is_redirected(entry.lstat()) or not SNAPSHOT_NAME.fullmatch(entry.name)
+                    for entry in latest.iterdir()
+                )))):
+            raise ValueError(f"Expected a dedicated latest-snapshot directory: {latest}")
+        from huggingface_hub import CommitOperationAdd, CommitOperationDelete
+
+        name = snapshot.name
+        existing = self.names(head)
+        if name in existing:
+            raise RuntimeError(f"Snapshot already exists: {name}")
+        expired = sorted([*existing, name])[:-self.config.keep]
+        if name in expired:
+            raise ValueError("The snapshot timestamp precedes the retained backups. Check the clock and UTC offset.")
+        operations = [
+            CommitOperationAdd(path_in_repo=f"{name}/{path.relative_to(snapshot).as_posix()}", path_or_fileobj=path)
+            for path in sorted(snapshot.rglob("*")) if path.is_file()
+        ]
+        operations.extend(CommitOperationDelete(path, is_folder=True) for path in expired)
+        self.api.create_commit(
+            self.repo_id, operations=operations, repo_type="dataset", revision=self.config.branch,
+            parent_commit=head, commit_message=f"Back up Codex sessions {name}",
+        )
+        try:
+            return self.show_snapshot(snapshot)
+        except (OSError, ValueError) as error:
+            raise RuntimeError(f"Uploaded {name}, but could not refresh its local copy at {self.path}.") from error
+
+    def show_snapshot(self, snapshot):
+        latest = self.path / "latest"
+        previous = snapshot.parent / "previous"
+        candidate = snapshot.parent / "latest"
+        candidate.mkdir()
+        name = snapshot.name
+        snapshot.rename(candidate / name)
+        had_previous = latest.exists()
+        if had_previous:
+            latest.rename(previous)
+        try:
+            candidate.rename(latest)
+        except OSError:
+            if had_previous:
+                previous.rename(latest)
+            raise
+        return latest / name
+
+
+def validate_file(path, entry):
+    if path.is_symlink() or not path.is_file() or path.stat().st_size != entry.size:
+        raise ValueError(f"Missing or incomplete downloaded file: {entry.path}")
+    with path.open("rb") as source:
+        if entry.lfs:
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+            expected = entry.lfs.sha256
+        else:
+            blob = hashlib.sha1(f"blob {entry.size}\0".encode("ascii"), usedforsecurity=False)
+            digest = hashlib.file_digest(source, lambda: blob).hexdigest()
+            expected = entry.blob_id
+    if digest != expected:
+        raise ValueError(f"Downloaded file failed integrity validation: {entry.path}")

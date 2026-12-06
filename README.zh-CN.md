@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-将本机 Codex 聊天备份到私有 Git 仓库，再把选定快照恢复到另一台机器。目标机器会先修复并验证隔离副本，由你决定是否将其切换为正式使用的数据。
+将本机 Codex 聊天备份到 Hugging Face 私有数据集，再把选定快照恢复到另一台机器。目标机器会先修复并验证隔离副本，由你决定是否将其切换为正式使用的数据。
 
 **一次迁移会用一个快照替换目标机器的会话历史，不会合并两边的历史。** 如果需要保留目标机器独有的聊天，请另行备份。项目文件和独立保存的聊天附件也需要单独备份。
 
@@ -30,10 +30,10 @@
 
 使用前请确认：
 
-- 使用与本公开工具仓库分开的**私有备份仓库**。快照包含消息、工具输出、本地路径，也可能包含你粘贴过的密钥。工具不会加密快照；删除快照目录也不会抹除 Git 历史中的内容。
+- 使用与本公开工具仓库分开的**Hugging Face 私有数据集**。快照包含消息、工具输出、本地路径，也可能包含你粘贴过的密钥。工具不会加密快照；从数据集分支移除快照目录后，仍可通过旧提交访问。
 - 完整桌面 `test` 和 `promote` 前先保存工作。Windows 下，这两个命令会强制关闭当前用户的 Codex、ChatGPT 及其子进程。请在独立于这两个应用的外部终端运行。
 - `prepare` 会替换已有测试副本；成功的 `repair` 会把副本的会话层重置到选定快照。再次执行前，先保留测试期间新增的聊天。
-- 正式切换成功后，**本地只保留最新一份切换回滚备份**，更早的切换备份会被永久删除。这与 Git 快照保留数量是两套机制。
+- 正式切换成功后，**本地只保留最新一份切换回滚备份**，更早的切换备份会被永久删除。这与 数据集的快照保留数量是两套机制。
 - Codex 内部格式和桌面版本可能变化。不支持的数据库结构、日志布局或历史不一致会中止恢复。是否兼容某个系统与桌面版本，需要在目标机器验证。
 
 <a id="setup"></a>
@@ -41,13 +41,13 @@
 
 ### 1. 安装依赖并获取工具
 
-两台机器都需要 Python 3.11+ 和 Git。目标机器还需要已可正常使用的 Codex 桌面应用及其本地数据目录；本工具不会初始化全新的桌面配置。
+两台机器都需要 Python 3.11+ 和 `huggingface_hub`。用 Git 克隆工具代码。目标机器还需要已可正常使用的 Codex 桌面应用及其本地数据目录；本工具不会初始化全新的桌面配置。
 
 ```bash
 git clone https://github.com/knightowl-OwO/Codex-Session-Backup-and-Migration-Toolkit.git
 cd Codex-Session-Backup-and-Migration-Toolkit
 python --version
-git --version
+python -m pip install "huggingface_hub>=1.0,<2"
 ```
 
 全程使用同一个 Python 解释器。如果本机通过 `python3` 或 `py -3.12` 启动 Python 3.11+，请相应替换示例中的 `python`。
@@ -66,43 +66,45 @@ python -m pip install zstandard
 
 也支持使用 `PATH` 上的 `zstd` 可执行文件。
 
-### 2. 准备私有备份仓库
+### 2. 准备 Hugging Face 私有数据集
 
-创建一个独立的私有 Git 仓库，可以是空仓库。在两台机器配置好 SSH 或 HTTPS 访问。源机器需要推送权限和 Git 提交身份（`user.name`、`user.email`）；目标机器需要读取权限。
-
-替换 `ACCOUNT/PRIVATE-REPOSITORY` 后，可用下面的命令检查远程访问；它不会上传快照：
+在你的 Hugging Face 账号下创建一个私有数据集，可以是空数据集。两台机器分别使用有权访问该数据集的令牌登录。源机器需要写入权限，目标机器需要读取权限。
 
 ```bash
-git ls-remote "git@github.com:ACCOUNT/PRIVATE-REPOSITORY.git"
+hf auth login
+hf auth whoami
 ```
 
-空仓库可能不返回任何引用。两台机器应使用同一个仓库 URL 和分支；远程仓库不限于 GitHub。
+两台机器应使用同一个数据集 ID 和分支。 [Hugging Face 访问令牌](https://huggingface.co/docs/hub/en/security-tokens)
 
 ### 3. 分别配置两台机器
 
-在工具根目录创建仅供本机使用的 `config.toml`。**两台机器**都可以从下面的最小配置开始，请替换仓库 URL：
+在工具根目录创建仅供本机使用的 `config.toml`。在**两台机器**上都将 `ACCOUNT/PRIVATE-DATASET` 换成你的数据集 ID。
 
 ```toml
 [paths]
-checkout = "~/.codex-session-backup-repo"
+checkout = "~/.codex-session-backup-cache"
 
 [repository]
-url = "git@github.com:ACCOUNT/PRIVATE-REPOSITORY.git"
+repo_id = "ACCOUNT/PRIVATE-DATASET"
 ```
 
-这样会把私有备份克隆放在公开工具目录之外。如果从 [config.example.toml](config.example.toml) 开始配置，也请把模板中的相对 `checkout` 路径改成工具目录之外的专用位置。
+请把专用缓存目录放在公开工具目录之外。完整配置可参考 [config.example.toml](config.example.toml)。
+
+已有的 Git 配置仍可使用 `repository.url` 和原来的本地克隆。切换到 Hugging Face 时，把 `url` 换成 `repo_id`，并为 `paths.checkout` 指定新的缓存目录。已从 Git 准备的测试副本仍绑定原来的提交。要替换该副本时，再用 Hugging Face 配置运行 `prepare`。
 
 | 配置项 | 默认值或用途 |
 | --- | --- |
 | `paths.formal_home` | 正式使用的 Codex 数据目录，默认 `~/.codex`；`backup` 从这里读取会话。 |
 | `paths.test_home` | 准备好的测试副本，默认 `~/.codex_copy/.codex`。 |
 | `paths.backup_root` | 正式切换时保存旧数据的位置，默认 `~/.codex-backups`。 |
-| `paths.checkout` | 私有 Git 克隆位置。上面的示例覆盖了模板中的相对路径，需要时工具会创建克隆。 |
+| `paths.checkout` | 保存最新上传副本和已固定快照的本地缓存目录，工具会按需创建。 |
+| `repository.repo_id` | 私有数据集 ID，格式为 `OWNER/DATASET`。 |
 | `repository.branch` | 两台机器共用的备份分支，默认 `main`。 |
 | `repository.keep` | 分支最新提交中保留的快照目录数，默认 `5`。 |
 | `repository.timestamp_utc_offset_minutes` | 快照时间戳的 UTC 偏移，默认 `0`；UTC+8 可填 `480`。共用分支的机器应保持一致。 |
 
-配置文件中的路径可以使用 `~`；其他相对路径均相对于配置文件所在目录解析。各数据目录必须独立、互不嵌套，并使用实体目录。正式切换要求 `formal_home`、`test_home`、`backup_root` 位于**同一文件系统**，`checkout` 可以放在其他文件系统。请预留完整目标机器配置副本、多份临时会话副本及 Git 克隆的空间。
+配置文件中的路径可以使用 `~`；其他相对路径均相对于配置文件所在目录解析。各数据目录必须独立、互不嵌套，并使用实体目录。正式切换要求 `formal_home`、`test_home`、`backup_root` 位于**同一文件系统**，`checkout` 可以放在其他文件系统。请预留完整目标机器配置副本、多份临时会话副本和缓存快照的空间。
 
 下文命令均在工具根目录运行，并使用该目录下的 `config.toml`。如果使用其他配置文件，每个命令都要传入同一份文件，例如：
 
@@ -143,15 +145,15 @@ python codex_session_migrate.py backup
 成功时，最后会输出类似路径：
 
 ```text
-Latest local snapshot: .../codex-git-YYYYMMDD-HHMMSS
+Latest local snapshot: .../latest/codex-git-YYYYMMDD-HHMMSS
 ```
 
-命令会把快照推送到配置的远程分支。如果需要迁移这一次备份，请记下快照名。**如果你只想备份，到此即可。**
+命令会把快照上传到配置的数据集分支。如果需要迁移这一次备份，请记下快照名。**如果你只想备份，到此即可。**
 
 保留机制分为两部分：
 
-- 分支最新提交按时间戳保留最新的 `repository.keep` 个快照目录。旧快照仍在 Git 历史中，可以按名称选取；这个设置不会限制 `.git` 的总空间。
-- 上传成功后，本地 `checkout` 只展示刚上传的一个快照。推送失败时，之前可见的快照仍在。如果上传已成功、只是本地刷新失败，错误信息会明确说明已上传。
+- 分支最新提交按时间戳保留最新的 `repository.keep` 个快照目录。旧快照仍保存在数据集的提交历史中，可以按名称选择，并继续占用 Hugging Face 存储额度。
+- 上传成功后，本地缓存的 `latest/` 目录只保存刚上传的快照。上传失败时，之前可见的快照仍在。如果上传已成功、只是本地刷新失败，错误信息会明确说明已上传。
 
 <a id="migration"></a>
 ## 迁移流程——目标机器
@@ -160,7 +162,7 @@ Latest local snapshot: .../codex-git-YYYYMMDD-HHMMSS
 
 ### 1. 准备隔离副本
 
-先关闭之前的测试实例。下面的命令会获取配置分支上的最新快照，并替换 `test_home`：
+先关闭之前的测试实例。下面的命令会从配置的数据集分支下载最新快照，并替换 `test_home`：
 
 ```bash
 python codex_session_migrate.py prepare
@@ -172,7 +174,7 @@ python codex_session_migrate.py prepare
 python codex_session_migrate.py prepare codex-git-YYYYMMDD-HHMMSS
 ```
 
-成功时会输出 `Preparing <snapshot> from <commit>` 和 `Prepared test copy: <path>`。请保存这个准确路径。副本中的 `.session-restore.json` 会固定快照与完整 Git 提交，之后分支更新不会改变本次恢复基线。**不要把重新运行 `prepare` 当作修复报错的通用方法。**
+成功时会输出 `Preparing <snapshot> from <commit>` 和 `Prepared test copy: <path>`。请保存这个准确路径。副本中的 `.session-restore.json` 记录快照名和完整的 Hugging Face 提交 ID。修复和验证使用本地固定快照，之后分支更新不会改变本次恢复基线。**不要把重新运行 `prepare` 当作修复报错的通用方法。**
 
 ### 2. 修复并执行不启动桌面的验证
 
@@ -279,8 +281,8 @@ python codex_session_migrate.py test --check-only
 | 现象 | 检查或处理方式 |
 | --- | --- |
 | 找不到配置文件 | 在含有 `config.toml` 的工具根目录运行，或为每条命令传入同一个 `--config`。 |
-| Git 认证、提交身份错误，或远程没有快照 | 检查 URL、访问权限及源机器的 Git 提交身份。目标机器 prepare 前，应先完成一次成功的源机器备份。 |
-| 克隆的 origin 不符、有未推送提交或本地修改 | 检查专用克隆和配置；不要为了通过检查强推或丢弃本地更改。 |
+| Hugging Face 认证失败、找不到数据集或没有快照 | 运行 `hf auth whoami`，核对数据集 ID、可见性和令牌权限。目标机器执行 `prepare` 前，先在源机器完成一次备份。 |
+| 上传期间备份分支发生变化 | 重新运行 `backup`，读取分支的最新状态。 |
 | 源文件缺失或持续变化 | 核对正式目录及必需数据库，退出 Codex 后重试备份，不要创建空数据库代替缺失文件。 |
 | 找不到 app-server 或客户端不匹配 | 用 `--app-server` 指定目标桌面随附的 CLI，并单独检查 GUI 启动路径，尤其是在应用更新后。 |
 | 无法读取压缩日志 | 使用运行工具的同一个 Python 安装 `zstandard`，或在 `PATH` 提供 `zstd`。 |
@@ -289,7 +291,6 @@ python codex_session_migrate.py test --check-only
 | 副本已被桌面打开，或测试标记不再匹配 | 已验收基线未变时使用 `test --reopen`；任何会重置副本的修复前，先保留新工作。 |
 | 不支持的数据库结构、缺少日志分段、字节偏移无效或历史不一致 | 停在首个具体错误，保留固定快照和恢复凭据，处理兼容性或数据原因，不要手改日志和数据库。 |
 | 正式切换的文件系统或文件占用错误 | 核对三个切换位置位于同一文件系统，并关闭占用所报路径的应用。回退不完整时保留恢复数据。 |
-| 单个快照文件超过 100 MiB | 当前备份代码会拒绝，包括使用非 GitHub 远程仓库时。Git LFS 不是已实现的恢复方案；请保留原数据，改用其他备份方式。 |
 
 排查时记录命令、操作系统、客户端版本、快照/提交以及首个错误。分享前脱敏私有路径与 URL，不要上传会话内容或凭据。普通修复失败后默认删除暂存数据；只有明确需要保留候选副本排查时，才使用 `repair --keep-staging`。
 
@@ -298,8 +299,8 @@ python codex_session_migrate.py test --check-only
 
 | 命令 | 作用 |
 | --- | --- |
-| `backup` | 读取正式会话，提交并推送快照。 |
-| `prepare [snapshot]` | 拉取快照并替换隔离测试副本。 |
+| `backup` | 读取正式会话，将快照上传到私有数据集。 |
+| `prepare [snapshot]` | 下载选定的快照并替换隔离测试副本。 |
 | `repair --plan` | 检查固定快照，可选生成私有映射草稿。 |
 | `repair [--map PATH]` | 修复、验证并替换测试副本的会话层。 |
 | `test --check-only` | 不打开 GUI，比较历史并写入验收标记。 |
@@ -313,7 +314,7 @@ python codex_session_migrate.py test --check-only
 <a id="internals"></a>
 ## 验证原理与开发
 
-恢复凭据会在本地备份克隆中固定完整 Git 提交。恢复直接读取已提交的 blob，避免检出换行转换和 export-ignore 规则干扰。工具沿日志分段链检查 ordinal/字节边界与 SQLite 分页偏移；未变更的日志和压缩帧保持原字节。工作目录修复优先使用客户端原生的已保存设置覆盖，否则仅编辑结构化 JSON，并同步转换索引。
+恢复凭据记录完整的 Hugging Face 提交和本地固定快照。下载时按该提交的文件元数据验证内容，再保存到本地缓存。工具沿日志分段链检查 ordinal/字节边界与 SQLite 分页偏移；未变更的日志和压缩帧保持原字节。工作目录修复优先使用客户端原生的已保存设置覆盖，否则仅编辑结构化 JSON，并同步转换索引。
 
 独立 app-server 会读取临时的源和目标会话副本。验收检查活跃/归档目录、标题、按序排列的完整轮次条目及消息内容，再验证普通会话恢复和服务重启。尚未启动桌面的验收标记可避免首次 GUI 测试前重复昂贵比较；重新打开时校验原验收基线，同时允许新增其他会话。准备副本保留目标机器与平台有关的非会话配置，修复仅暂存会话数据。这些检查仍需配合实际桌面版本中的人工查看。
 

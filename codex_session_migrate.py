@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 from contextlib import redirect_stderr, redirect_stdout
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 
 from backup_codex_sessions import backup
@@ -21,8 +21,9 @@ from codex_desktop import Desktop, suspend_windows_sandbox, windows_admin, windo
 from codex_session_common import (
     DATABASES, DEFAULT_CONFIG, LOG_DIRECTORIES, PROJECT, SESSION_FILES, SNAPSHOT_NAME,
     Repository, check_database, connect, directory_lock, is_redirected, load_config,
-    rollout_relative,
+    rollout_relative, snapshot_member,
 )
+from hf_snapshot_repository import HuggingFaceRepository
 from prepare_codex_copy import capture_runtime_links, install_runtime_links, stage_copy
 from restore_rollouts import Snapshot, catalog_rows, records, workspace_fields
 from restore_snapshot import RECEIPT, pin, remove_scratch, repair, verify
@@ -39,6 +40,8 @@ def require_formal(config):
 
 
 def select_snapshot(repo, name):
+    if isinstance(repo, HuggingFaceRepository):
+        return repo.select(name)
     if not repo.has_ref(repo.ref):
         raise ValueError(f"No remote branch {repo.config.branch!r} in the backup repository.")
     revision = repo.output("rev-parse", repo.ref)
@@ -61,6 +64,8 @@ def select_snapshot(repo, name):
 
 
 def extract_snapshot(repo, revision, name, staging):
+    if isinstance(repo, HuggingFaceRepository):
+        return repo.extract(revision, name, staging)
     # Read committed bytes, including files subject to export-ignore or checkout EOL conversion.
     git = ["git", "-C", str(repo.path)]
     tree = subprocess.check_output([*git, "ls-tree", "-rz", "--full-tree", revision, "--", name])
@@ -71,19 +76,10 @@ def extract_snapshot(repo, revision, name, staging):
                     continue
                 header, raw_path = entry.split(b"\t", 1)
                 mode, kind, oid = header.split()
-                relative = PurePosixPath(raw_path.decode("utf-8"))
-                if (len(relative.parts) < 2 or relative.parts[0] != name or ".." in relative.parts
-                        or any("\\" in part or ":" in part for part in relative.parts)):
-                    raise ValueError(f"Invalid snapshot path: {relative}")
-                remainder = relative.parts[1:]
-                if remainder[0] not in (*LOG_DIRECTORIES, "sqlite", *SESSION_FILES):
+                relative = snapshot_member(name, raw_path.decode("utf-8"))
+                if relative is None:
                     continue
-                if os.name == "nt" and any(Path(part).is_reserved() or part.endswith((".", " "))
-                                           for part in relative.parts):
-                    raise ValueError(f"Snapshot path is incompatible with Windows: {relative}")
-                if (mode not in (b"100644", b"100755") or kind != b"blob" or
-                        not ("/".join(remainder) in SESSION_FILES or
-                             (remainder[0] in LOG_DIRECTORIES and len(remainder) > 1))):
+                if mode not in (b"100644", b"100755") or kind != b"blob":
                     raise ValueError(f"Unexpected snapshot entry: {relative}")
                 process.stdin.write(oid + b"\n")
                 process.stdin.flush()
@@ -114,11 +110,12 @@ def extract_snapshot(repo, revision, name, staging):
 
 def prepare(config, version):
     require_formal(config)
-    repo = Repository(config)
+    repo = HuggingFaceRepository(config) if config.repo_id else Repository(config)
     with directory_lock(config.formal), directory_lock(config.test_lock), directory_lock(repo.path):
         desktop = Desktop(config)
         desktop.require_test_idle()
-        repo.fetch()
+        if not config.repo_id:
+            repo.fetch()
         revision, name = select_snapshot(repo, version)
         print(f"Preparing {name} from {revision}", flush=True)
         config.test.parent.mkdir(parents=True, exist_ok=True)
@@ -799,7 +796,7 @@ def main(argv=None):
                                help=f"TOML configuration path (default: {DEFAULT_CONFIG})")
     parser = argparse.ArgumentParser(description=__doc__, parents=[config_option])
     commands = parser.add_subparsers(dest="action")
-    commands.add_parser("backup", parents=[config_option], help="Create and push a formal session snapshot.")
+    commands.add_parser("backup", parents=[config_option], help="Create and upload a formal session snapshot.")
     prepare_parser = commands.add_parser("prepare", parents=[config_option], help="Fetch a snapshot into the test copy.")
     prepare_parser.add_argument("version", nargs="?")
     prepare_parser.add_argument("--replace", action="store_true", help=argparse.SUPPRESS)

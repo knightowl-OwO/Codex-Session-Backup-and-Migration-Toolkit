@@ -1,6 +1,7 @@
-# Machine-local configuration and private snapshot checkout
+# Machine-local configuration and private snapshot storage
 /config.toml
 /session-backup-checkout/
+/session-backup-cache/
 
 # Python-generated files and local environments
 __pycache__/
