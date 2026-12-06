@@ -75,7 +75,7 @@ def stage_copy(formal, snapshot, target):
     }
     excluded = {
         *LOG_DIRECTORIES, *SESSION_FILES, *local_databases,
-        "session_index.jsonl.lock", ".session-restore.json", ".session-test.json",
+        "session_index.jsonl.lock", "memories_v2.lock", ".session-restore.json", ".session-test.json",
         "app-server-control", "app-server-daemon", "thread-writer-locks",
         ".sqlite-maintenance.lock", "tmp", ".tmp",
     }

@@ -160,7 +160,9 @@ Complete setup and the source backup first. Preserve destination-only chats inde
 
 ### 1. Prepare an isolated copy
 
-Close any previous test instance. This command downloads the newest snapshot from the configured dataset branch and replaces `test_home`:
+**Before running `prepare`, save your work and fully quit Codex instances using `formal_home` or `test_home`.** Run the command from a standalone terminal. On Windows, files locked by a running Codex process can prevent the local profile from being copied.
+
+This command downloads the newest snapshot from the configured dataset branch and replaces `test_home`:
 
 ```bash
 python codex_session_migrate.py prepare
@@ -173,6 +175,8 @@ python codex_session_migrate.py prepare codex-hf-YYYYMMDD-HHMMSS
 ```
 
 Existing `codex-git-YYYYMMDD-HHMMSS` snapshots and their receipts are still supported.
+
+The Hugging Face download read timeout defaults to 120 seconds. Set `HF_HUB_DOWNLOAD_TIMEOUT` in your terminal to override it.
 
 Success prints `Preparing <snapshot> from <commit>` and `Prepared test copy: <path>`. Keep that exact path. The receipt `.session-restore.json` records the snapshot name and full Hugging Face commit ID. Repair and verification use the local pinned snapshot, so later branch updates do not change this copy's baseline. **Do not rerun `prepare` as a generic fix for a repair error.**
 

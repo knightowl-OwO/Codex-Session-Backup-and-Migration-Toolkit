@@ -152,6 +152,36 @@ class Snapshots(unittest.TestCase):
         self.dest = self.root / "dest"
         session_copy(self.source, self.dest)
 
+    def test_prepare_sets_download_timeout_before_initializing_hub(self):
+        setting = "HF_HUB_DOWNLOAD_TIMEOUT"
+        for override, expected in (({}, "120"), ({setting: "240"}, "240")):
+            with self.subTest(override=override), patch.dict(os.environ, clear=True), \
+                    patch.object(cli, "HuggingFaceRepository") as repository:
+                os.environ.update(override)
+
+                def check_timeout(_config):
+                    self.assertEqual(os.environ[setting], expected)
+                    raise RuntimeError("stop before download")
+
+                repository.side_effect = check_timeout
+                config = SimpleNamespace(formal=self.source)
+                with self.assertRaisesRegex(RuntimeError, "stop before download"):
+                    cli.prepare(config, None)
+
+    def test_prepare_skips_memory_lock_and_copies_memory_data(self):
+        lock = self.source / "memories_v2.lock"
+        lock.write_bytes(b"lock")
+        memory = Path("memories_v2/fixture.md")
+        (self.source / memory).parent.mkdir()
+        (self.source / memory).write_bytes(b"memory")
+        candidate = self.root / "candidate"
+
+        cli.stage_copy(self.source, self.dest, candidate)
+
+        self.assertFalse((candidate / lock.name).exists())
+        self.assertEqual((candidate / memory).read_bytes(), b"memory")
+        self.assertEqual(lock.read_bytes(), b"lock")
+
     def test_prepare_installs_runtime_links_after_publishing_final_home(self):
         config = SimpleNamespace(
             formal=self.source, test=self.dest, test_lock=self.root / "lock",

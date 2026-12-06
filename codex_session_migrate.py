@@ -48,6 +48,8 @@ def extract_snapshot(repo, revision, name, staging):
 
 def prepare(config, version):
     require_formal(config)
+    # The Hub reads this setting when it imports its download constants.
+    os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "120")
     repo = HuggingFaceRepository(config)
     with directory_lock(config.formal), directory_lock(config.test_lock), directory_lock(repo.path):
         desktop = Desktop(config)

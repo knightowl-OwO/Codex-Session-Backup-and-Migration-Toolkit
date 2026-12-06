@@ -162,7 +162,9 @@ Latest local snapshot: .../latest/codex-hf-YYYYMMDD-HHMMSS
 
 ### 1. 准备隔离副本
 
-先关闭之前的测试实例。下面的命令会从配置的数据集分支下载最新快照，并替换 `test_home`：
+**执行 `prepare` 前，先保存工作并完全退出使用 `formal_home` 或 `test_home` 的 Codex 实例。** 请在独立终端中运行命令。在 Windows 上，运行中的 Codex 可能锁住本机配置目录中的文件，导致复制失败。
+
+下面的命令会从配置的数据集分支下载最新快照，并替换 `test_home`：
 
 ```bash
 python codex_session_migrate.py prepare
@@ -175,6 +177,8 @@ python codex_session_migrate.py prepare codex-hf-YYYYMMDD-HHMMSS
 ```
 
 已有的 `codex-git-YYYYMMDD-HHMMSS` 快照和恢复收据仍可使用。
+
+Hugging Face 下载的读取超时默认为 120 秒。可在终端中设置 `HF_HUB_DOWNLOAD_TIMEOUT` 来覆盖默认值。
 
 成功时会输出 `Preparing <snapshot> from <commit>` 和 `Prepared test copy: <path>`。请保存这个准确路径。副本中的 `.session-restore.json` 记录快照名和完整的 Hugging Face 提交 ID。修复和验证使用本地固定快照，之后分支更新不会改变本次恢复基线。**不要把重新运行 `prepare` 当作修复报错的通用方法。**
 
