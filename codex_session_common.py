@@ -4,7 +4,6 @@ import os
 import re
 import sqlite3
 import stat
-import subprocess
 import sys
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -33,13 +32,12 @@ class Config:
     test: Path
     backups: Path
     checkout: Path
-    remote: str
+    dataset_id: str
     branch: str
     keep: int
     utc_offset_minutes: int
     desktop_command: tuple[str, ...] = ()
     process_names: tuple[str, ...] = ()
-    repo_id: str | None = None
 
     @property
     def dedicated_copy(self):
@@ -64,6 +62,10 @@ class Config:
     def timestamp(self):
         zone = timezone(timedelta(minutes=self.utc_offset_minutes))
         return datetime.now(zone).strftime("%Y%m%d-%H%M%S")
+
+    @property
+    def dataset_url(self):
+        return f"https://huggingface.co/datasets/{self.dataset_id}"
 
 
 def load_config(file):
@@ -93,8 +95,7 @@ def load_config(file):
     formal = path("formal_home", Path.home() / ".codex")
     test = path("test_home", formal.parent / ".codex_copy" / ".codex")
     backups = path("backup_root", formal.parent / ".codex-backups")
-    repo_id = repo.get("repo_id")
-    checkout = path("checkout", file.parent / ("session-backup-cache" if repo_id else "session-backup-checkout"))
+    checkout = path("checkout", Path.home() / ".codex-session-backup-cache")
     test_runtime = test.with_name(test.name + "-runtime")
     history_view = formal.with_name(formal.name + "-history-view")
     directories = (formal, test, test_runtime, history_view, backups, checkout)
@@ -105,21 +106,17 @@ def load_config(file):
             if left.is_relative_to(right) or right.is_relative_to(left):
                 raise ValueError(f"Data directories must be separate: {left} and {right}")
 
-    remote = repo.get("url")
-    if repo_id is not None:
-        if (not isinstance(repo_id, str) or not HF_DATASET_ID.fullmatch(repo_id)
-                or any(part in (".", "..") for part in repo_id.split("/"))):
-            raise ValueError("Set repository.repo_id to OWNER/PRIVATE-DATASET.")
-        if remote is not None:
-            raise ValueError("Use repository.repo_id for Hugging Face or repository.url for Git.")
-        remote = f"https://huggingface.co/datasets/{repo_id}"
+    dataset_id = repo.get("dataset_id")
+    if repo.get("url") is not None:
+        raise ValueError("Replace repository.url with repository.dataset_id to use Hugging Face storage.")
+    if (not isinstance(dataset_id, str) or not HF_DATASET_ID.fullmatch(dataset_id)
+            or any(part in (".", "..") for part in dataset_id.split("/"))):
+        raise ValueError("Set repository.dataset_id to OWNER/PRIVATE-DATASET.")
     branch = repo.get("branch", "main")
     keep = repo.get("keep", 5)
     offset = repo.get("timestamp_utc_offset_minutes", 0)
-    if not isinstance(remote, str) or not remote.strip():
-        raise ValueError("Set repository.repo_id to the private Hugging Face dataset.")
     if not isinstance(branch, str) or not branch or branch.startswith("-") or branch == "HEAD":
-        raise ValueError("Set repository.branch to a Git branch name.")
+        raise ValueError("Set repository.branch to a dataset branch name.")
     if type(keep) is not int or keep < 1:
         raise ValueError("repository.keep must be a positive integer.")
     if type(offset) is not int or not -1439 <= offset <= 1439:
@@ -129,8 +126,8 @@ def load_config(file):
     for key, value in (("command", command), ("process_names", names)):
         if not isinstance(value, list) or any(not isinstance(item, str) or not item.strip() for item in value):
             raise ValueError(f"desktop.{key} must be an array of nonempty strings.")
-    return Config(formal, test, backups, checkout, remote, branch, keep, offset,
-                  tuple(command), tuple(names), repo_id)
+    return Config(formal, test, backups, checkout, dataset_id, branch, keep, offset,
+                  tuple(command), tuple(names))
 
 
 def snapshot_member(name, raw_path):
@@ -174,60 +171,6 @@ def directory_lock(directory):
             raise ValueError(f"Could not lock {directory}: {error}") from error
         yield
 
-
-class Repository:
-    def __init__(self, config):
-        self.config = config
-        self.path = config.checkout
-        self.ref = f"refs/remotes/origin/{config.branch}"
-
-    def git(self, *args, check=True, capture=False, env=None, work_tree=None):
-        command = ["git", "-C", str(self.path), "-c", "core.autocrlf=false"]
-        if work_tree is not None:
-            command.extend(["-c", "core.sparseCheckout=false", f"--work-tree={work_tree}"])
-        return subprocess.run(
-            [*command, *args],
-            check=check, stdout=subprocess.PIPE if capture else None, env=env,
-            text=capture, encoding="utf-8" if capture else None,
-        )
-
-    def output(self, *args):
-        return self.git(*args, capture=True).stdout.strip()
-
-    def has_ref(self, ref):
-        return self.git("show-ref", "--verify", "--quiet", ref, check=False).returncode == 0
-
-    def fetch(self):
-        branch = f"refs/heads/{self.config.branch}"
-        subprocess.run(["git", "check-ref-format", branch], check=True)
-        if not self.path.exists():
-            subprocess.run(
-                ["git", "-c", "core.autocrlf=false", "clone", "--sparse", "--", self.config.remote, str(self.path)],
-                check=True,
-            )
-        if not (self.path / ".git").is_dir():
-            raise ValueError(f"Expected a dedicated backup checkout: {self.path}")
-        if self.output("remote", "get-url", "origin") != self.config.remote:
-            raise ValueError("The backup checkout has a different origin.")
-        self.git("fetch", "--no-tags", "--prune", "origin")
-
-    def require_clean_checkout(self):
-        if self.output("status", "--porcelain=v1", "--untracked-files=all") or self.output(
-            "status", "--porcelain=v1", "--ignored=matching", "--",
-            ":(top,glob)codex-git-*/**",
-        ):
-            raise ValueError(f"Review the local changes in the backup repository first: {self.path}")
-        local_ref = f"refs/heads/{self.config.branch}"
-        if self.has_ref(local_ref):
-            if not self.has_ref(self.ref) or self.git(
-                "merge-base", "--is-ancestor", local_ref, self.ref, check=False,
-            ).returncode != 0:
-                raise ValueError(f"The local backup branch has unpublished or divergent commits: {local_ref}")
-
-    def show_snapshot(self, commit, name):
-        self.git("sparse-checkout", "set", "--no-cone", "--", "/*", "!/codex-git-*/", f"/{name}/")
-        self.git("switch", "-C", self.config.branch, commit)
-        self.git("branch", "--set-upstream-to", self.ref, self.config.branch)
 
 
 def connect(path, mode="ro"):

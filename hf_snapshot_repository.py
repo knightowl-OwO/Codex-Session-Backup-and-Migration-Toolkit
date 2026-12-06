@@ -16,7 +16,7 @@ class HuggingFaceRepository:
     def __init__(self, config):
         self.config = config
         self.path = config.checkout
-        self.repo_id = config.repo_id
+        self.repo_id = config.dataset_id
 
     @cached_property
     def api(self):
@@ -51,18 +51,24 @@ class HuggingFaceRepository:
             return head, choices[-1]
         if name in choices:
             return head, name
+        from huggingface_hub.errors import RemoteEntryNotFoundError
+
         for commit in self.api.list_repo_commits(self.repo_id, revision=head, repo_type="dataset"):
             if commit.commit_id == head:
                 continue
-            entries = self.api.get_paths_info(self.repo_id, name, revision=commit.commit_id, repo_type="dataset")
+            try:
+                entries = self.api.get_paths_info(
+                    self.repo_id, name, revision=commit.commit_id, repo_type="dataset",
+                )
+            except RemoteEntryNotFoundError:
+                continue
             if any(entry.path == name and not hasattr(entry, "blob_id") for entry in entries):
                 return commit.commit_id, name
         raise ValueError(f"Snapshot not found in {self.config.branch}: {name}")
 
     def check_cache_location(self):
-        if (self.path.resolve() != self.path or (self.path / ".git").exists()
-                or (self.path.exists() and not self.path.is_dir())):
-            raise ValueError(f"Use a dedicated local Hugging Face backup cache in paths.checkout: {self.path}")
+        if self.path.is_symlink() or (self.path.exists() and not self.path.is_dir()):
+            raise ValueError(f"Use a physical directory for paths.checkout: {self.path}")
 
     def pinned_snapshot(self, revision, name):
         if not COMMIT_ID.fullmatch(revision) or not SNAPSHOT_NAME.fullmatch(name):

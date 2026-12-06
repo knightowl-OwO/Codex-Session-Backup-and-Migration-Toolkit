@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory, mkdtemp
 
 from codex_desktop import Desktop
 from codex_session_common import (
-    COMMIT_ID, DATABASES, LOG_DIRECTORIES, SESSION_FILES, SNAPSHOT_NAME, Repository,
+    COMMIT_ID, DATABASES, LOG_DIRECTORIES, SESSION_FILES, SNAPSHOT_NAME,
     backup_database, connect, directory_lock,
 )
 from hf_snapshot_repository import HuggingFaceRepository
@@ -40,9 +40,10 @@ def remove_scratch(path):
 
 
 def pin(repo, revision, name, home):
-    if not isinstance(repo, HuggingFaceRepository):
-        repo.git("update-ref", f"refs/codex-session-restore/{revision}", revision)
-    receipt = {"format": 1, "commit": revision, "snapshot": name, "origin": repo.config.remote}
+    receipt = {
+        "format": 1, "commit": revision, "snapshot": name,
+        "origin": repo.config.dataset_url,
+    }
     (home / RECEIPT).write_text(json.dumps(receipt) + "\n", encoding="utf-8")
 
 
@@ -51,21 +52,14 @@ def provenance(config):
     if not f.is_file() or f.resolve() != f:
         raise ValueError("Missing prepared snapshot receipt. Run prepare with this version of the toolkit.")
     info = json.loads(f.read_text(encoding="utf-8"))
-    if (not isinstance(info, dict) or info.get("format") != 1 or info.get("origin") != config.remote
+    if (not isinstance(info, dict) or info.get("format") != 1
+            or (info.get("origin") != config.dataset_url and info.get("dataset") != config.dataset_id)
             or not COMMIT_ID.fullmatch(str(info.get("commit")))
             or not SNAPSHOT_NAME.fullmatch(str(info.get("snapshot")))):
         raise ValueError("Unknown or incompatible prepared snapshot receipt. Run prepare again.")
-    if config.repo_id:
-        repo = HuggingFaceRepository(config)
-        if not repo.pinned_snapshot(info["commit"], info["snapshot"]).is_dir():
-            raise ValueError(f"Missing pinned snapshot {info['commit']} in the backup cache; run prepare again")
-        return repo, info
-    repo = Repository(config)
-    if repo.output("remote", "get-url", "origin") != config.remote:
-        raise ValueError("Prepared snapshot origin differs from the backup checkout")
-    ref = f"refs/codex-session-restore/{info['commit']}"
-    if not repo.has_ref(ref) or repo.output("rev-parse", ref) != info["commit"]:
-        raise ValueError(f"Missing pinned commit {info['commit']} in the backup checkout; run prepare again")
+    repo = HuggingFaceRepository(config)
+    if not repo.pinned_snapshot(info["commit"], info["snapshot"]).is_dir():
+        raise ValueError(f"Missing pinned snapshot {info['commit']} in the backup cache; run prepare again")
     return repo, info
 
 

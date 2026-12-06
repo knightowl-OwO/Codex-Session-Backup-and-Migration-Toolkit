@@ -1,11 +1,12 @@
 """Small synthetic snapshots; set CODEX_TEST_APP_SERVER to run the real reader too."""
 
 import contextlib
+import hashlib
 import io
 import json
 import os
 import sqlite3
-import subprocess
+import shutil
 import tempfile
 import unittest
 from pathlib import Path, PureWindowsPath
@@ -152,10 +153,10 @@ class Snapshots(unittest.TestCase):
 
     def test_prepare_installs_runtime_links_after_publishing_final_home(self):
         config = SimpleNamespace(
-            formal=self.source, test=self.dest, test_lock=self.root / "lock", repo_id=None,
+            formal=self.source, test=self.dest, test_lock=self.root / "lock",
             scratch_prefix=lambda operation: f".{operation}-",
         )
-        repo = SimpleNamespace(path=self.root / "repo", fetch=lambda: None)
+        repo = SimpleNamespace(path=self.root / "repo")
         relative = Path("packages/app-server-daemon/current")
         target = Path("packages/app-server-daemon/releases/v1")
 
@@ -165,7 +166,7 @@ class Snapshots(unittest.TestCase):
 
         desktop = SimpleNamespace(require_test_idle=lambda: None)
         with (
-            patch.object(cli, "Repository", return_value=repo),
+            patch.object(cli, "HuggingFaceRepository", return_value=repo),
             patch.object(cli, "directory_lock", side_effect=lambda _: contextlib.nullcontext()),
             patch.object(cli, "Desktop", return_value=desktop),
             patch.object(cli, "select_snapshot", return_value=("revision", "snapshot")),
@@ -180,10 +181,10 @@ class Snapshots(unittest.TestCase):
 
     def test_prepare_restores_previous_home_when_runtime_link_install_fails(self):
         config = SimpleNamespace(
-            formal=self.source, test=self.dest, test_lock=self.root / "lock", repo_id=None,
+            formal=self.source, test=self.dest, test_lock=self.root / "lock",
             scratch_prefix=lambda operation: f".{operation}-",
         )
-        repo = SimpleNamespace(path=self.root / "repo", fetch=lambda: None)
+        repo = SimpleNamespace(path=self.root / "repo")
         original = self.dest.stat().st_ino
 
         def stage(_formal, _snapshot, candidate):
@@ -193,7 +194,7 @@ class Snapshots(unittest.TestCase):
 
         desktop = SimpleNamespace(require_test_idle=lambda: None)
         with (
-            patch.object(cli, "Repository", return_value=repo),
+            patch.object(cli, "HuggingFaceRepository", return_value=repo),
             patch.object(cli, "directory_lock", side_effect=lambda _: contextlib.nullcontext()),
             patch.object(cli, "Desktop", return_value=desktop),
             patch.object(cli, "select_snapshot", return_value=("revision", "snapshot")),
@@ -212,10 +213,10 @@ class Snapshots(unittest.TestCase):
 
     def test_prepare_restores_previous_home_when_publication_fails(self):
         config = SimpleNamespace(
-            formal=self.source, test=self.dest, test_lock=self.root / "lock", repo_id=None,
+            formal=self.source, test=self.dest, test_lock=self.root / "lock",
             scratch_prefix=lambda operation: f".{operation}-",
         )
-        repo = SimpleNamespace(path=self.root / "repo", fetch=lambda: None)
+        repo = SimpleNamespace(path=self.root / "repo")
         original = self.dest.stat().st_ino
 
         def stage(_formal, _snapshot, candidate):
@@ -231,7 +232,7 @@ class Snapshots(unittest.TestCase):
 
         desktop = SimpleNamespace(require_test_idle=lambda: None)
         with (
-            patch.object(cli, "Repository", return_value=repo),
+            patch.object(cli, "HuggingFaceRepository", return_value=repo),
             patch.object(cli, "directory_lock", side_effect=lambda _: contextlib.nullcontext()),
             patch.object(cli, "Desktop", return_value=desktop),
             patch.object(cli, "select_snapshot", return_value=("revision", "snapshot")),
@@ -336,8 +337,8 @@ class Snapshots(unittest.TestCase):
                              {tid: str(promoted / relative) for tid, relative in rollouts.items()})
 
     def test_promote_uses_active_home_and_keeps_history_view(self):
-        config = Config(self.source, self.dest, self.root / "backups", self.root / "git", "unused",
-                        "main", 5, 0)
+        config = Config(self.source, self.dest, self.root / "backups", self.root / "git",
+                        "fixture/session-backups", "main", 5, 0)
         (self.dest / "config.toml").touch()
         test_log = self.root / "dest-desktop.log"
         test_log.touch()
@@ -379,8 +380,8 @@ class Snapshots(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Windows rejects directory moves with open descendants")
     def test_promote_rolls_back_when_a_session_file_is_locked(self):
-        config = Config(self.source, self.dest, self.root / "backups", self.root / "git", "unused",
-                        "main", 5, 0)
+        config = Config(self.source, self.dest, self.root / "backups", self.root / "git",
+                        "fixture/session-backups", "main", 5, 0)
         (self.dest / "config.toml").touch()
         with database(self.dest / cli.DATABASES[0]) as db:
             for tid, relative in ((LIVE, rollout(LIVE, LAST)), (ARCHIVE, rollout(ARCHIVE, archived=True, compressed=True))):
@@ -415,8 +416,8 @@ class Snapshots(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Windows rejects directory moves with open descendants")
     def test_promote_moves_session_files_when_runtime_file_is_locked(self):
-        config = Config(self.source, self.dest, self.root / "backups", self.root / "git", "unused",
-                        "main", 5, 0)
+        config = Config(self.source, self.dest, self.root / "backups", self.root / "git",
+                        "fixture/session-backups", "main", 5, 0)
         for home in (self.source, self.dest):
             (home / "packages").mkdir()
             (home / "packages" / "runtime").write_text(home.name, encoding="utf-8")
@@ -531,7 +532,7 @@ class Snapshots(unittest.TestCase):
         copy = self.root / ".codex_copy"
         copy.mkdir()
         config = Config(self.source, copy / ".codex", self.root / "backups", self.root / "git",
-                        "unused", "main", 5, 0)
+                        "fixture/session-backups", "main", 5, 0)
         self.dest.rename(config.test)
         (config.test / "config.toml").touch()
         (config.test / cli.RECEIPT).write_text(json.dumps({"format": 1, "workspaces": {}}))
@@ -569,8 +570,8 @@ class Snapshots(unittest.TestCase):
         self.assertEqual(len(list(config.backups.glob("*/codex"))), 1)
 
     def test_reopen_marker_allows_extra_threads_and_detects_baseline_change(self):
-        config = Config(self.source, self.dest, self.root / "backups", self.root / "git", "unused",
-                        "main", 5, 0)
+        config = Config(self.source, self.dest, self.root / "backups", self.root / "git",
+                        "fixture/session-backups", "main", 5, 0)
         (self.dest / RECEIPT).write_text(json.dumps({
             "format": 1,
             "commit": "a" * 40,
@@ -592,8 +593,8 @@ class Snapshots(unittest.TestCase):
             cli.validate_test_marker(config)
 
     def test_desktop_test_lifecycle_uses_and_protects_test_home(self):
-        config = Config(self.source, self.dest, self.root / "backups", self.root / "git", "unused",
-                        "main", 5, 0)
+        config = Config(self.source, self.dest, self.root / "backups", self.root / "git",
+                        "fixture/session-backups", "main", 5, 0)
         desktop = codex_desktop.Desktop(config)
         process = SimpleNamespace(pid=17, name="Codex.exe", home=str(config.test),
                                   databases=(), environment_readable=True)
@@ -863,30 +864,58 @@ class RealClient(unittest.TestCase):
     def test_prepare_repair_restart_and_check(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
-            remote = root / "remote"
+            remote = root / "dataset"
             remote.mkdir()
             name = "codex-git-20260101-000000"
-            source = remote / name
-            fixture(source, binary=SERVER)
-            def git(*args):
-                subprocess.run(["git", "-c", "core.autocrlf=false", "-C", str(remote), *args], check=True, capture_output=True)
-            git("init", "-q", "-b", "main")
-            (remote / ".gitattributes").write_text("*.zst export-ignore\n", encoding="ascii")
-            git("add", "--", ".gitattributes")
-            git("add", "--", *(str(Path(name) / p) for p in (*cli.LOG_DIRECTORIES, *cli.SESSION_FILES)))
-            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture")
+            snapshot = remote / name
+            source = snapshot
+            fixture(snapshot, binary=SERVER)
             config = root / "toolkit.toml"
-            config.write_text("[paths]\nformal_home='formal'\ntest_home='.codex_copy/.codex'\nbackup_root='rollback'\n"
-                              "checkout='checkout'\n[repository]\nurl=" + json.dumps(str(remote)), encoding="utf-8")
+            config.write_text(
+                "[paths]\nformal_home='formal'\ntest_home='.codex_copy/.codex'\n"
+                "backup_root='rollback'\ncheckout='checkout'\n"
+                "[repository]\ndataset_id='fixture/session-backups'\n",
+                encoding="utf-8",
+            )
             (root / "formal").mkdir()
             (root / "formal/config.toml").touch()
             args = ["--config", str(config)]
-            cli.main([*args, "prepare"])
-            # A subsequent branch commit must never become the baseline for this prepared home.
-            git("rm", "-qr", "--cached", "--", name)
-            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                "commit", "-qm", "expire snapshot on the branch")
-            subprocess.run(["git", "-C", str(root / "checkout"), "fetch", "origin"], check=True, capture_output=True)
+            revision = "f" * 40
+
+            class FixtureDataset:
+                def __init__(self):
+                    self.sha = revision
+
+                def dataset_info(self, _dataset, revision=None, timeout=None):
+                    return SimpleNamespace(private=True, sha=self.sha)
+
+                def list_repo_tree(self, _dataset, path_in_repo=None, recursive=False,
+                                   revision=None, repo_type=None):
+                    if path_in_repo is None:
+                        return [SimpleNamespace(path=name)]
+                    entries = []
+                    for source in sorted(snapshot.rglob("*")):
+                        if not source.is_file():
+                            continue
+                        relative = source.relative_to(remote).as_posix()
+                        data = source.read_bytes()
+                        oid = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+                        entries.append(SimpleNamespace(
+                            path=relative, size=len(data), blob_id=oid, lfs=None,
+                        ))
+                    return entries
+
+            dataset = FixtureDataset()
+
+            def download(_dataset, repo_type, revision, local_dir, allow_patterns, endpoint, token):
+                shutil.copytree(snapshot, Path(local_dir) / name)
+                return str(local_dir)
+
+            with patch.object(cli.HuggingFaceRepository, "api", dataset):
+                with patch("huggingface_hub.snapshot_download", side_effect=download):
+                    cli.main([*args, "prepare"])
+                    # Later branch updates do not alter the prepared local pin.
+                    dataset.sha = "e" * 40
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 cli.main([*args, "repair", "--plan"])
             self.assertTrue(json.loads(output.getvalue())["workspaces"])
@@ -942,5 +971,7 @@ class RealClient(unittest.TestCase):
             self.assertFalse(prepared.parent.exists())
             after = read_probe(Snapshot(formal), SERVER, root / "promoted-reader", size=1, resume=True)
             compare_history(result, after)
-            cli.main([*args, "prepare", name])
+            with patch.object(cli.HuggingFaceRepository, "api", dataset):
+                with patch("huggingface_hub.snapshot_download", side_effect=download):
+                    cli.main([*args, "prepare", name])
             self.assertTrue((prepared / cli.RECEIPT).is_file())

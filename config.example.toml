@@ -8,7 +8,7 @@ backup_root = "~/.codex-backups"
 checkout = "~/.codex-session-backup-cache"
 
 [repository]
-repo_id = "ACCOUNT/PRIVATE-DATASET"
+dataset_id = "ACCOUNT/PRIVATE-DATASET"
 branch = "main"
 # Keep this many snapshot directories on the branch tip.
 keep = 5

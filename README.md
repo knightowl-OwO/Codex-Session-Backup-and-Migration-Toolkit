@@ -86,12 +86,10 @@ Create a machine-local `config.toml` in the toolkit root. Replace `ACCOUNT/PRIVA
 checkout = "~/.codex-session-backup-cache"
 
 [repository]
-repo_id = "ACCOUNT/PRIVATE-DATASET"
+dataset_id = "ACCOUNT/PRIVATE-DATASET"
 ```
 
-Use a dedicated cache directory outside the public toolkit. See [config.example.toml](config.example.toml) for a complete starting configuration.
-
-Existing Git-backed configurations still use `repository.url` and their original clone. To switch an existing configuration to Hugging Face, replace `url` with `repo_id` and set `paths.checkout` to a new cache directory. A test copy prepared from Git keeps its original provenance. Run `prepare` with the Hugging Face configuration when you are ready to replace that copy.
+Keep `paths.checkout` pointed at your existing local backup folder. Hugging Face uses that same folder for its cache and does not read or update any Git metadata there. You do not need to delete the old folder or create a second one. Replace `repository.url` with `repository.dataset_id`. The old Git remote is no longer used by the toolkit. If a test copy was prepared from Git, run `prepare` from Hugging Face before repairing it. See [config.example.toml](config.example.toml) for the full configuration.
 
 | Setting | Default or purpose |
 | --- | --- |
@@ -99,7 +97,7 @@ Existing Git-backed configurations still use `repository.url` and their original
 | `paths.test_home` | Prepared test copy; default `~/.codex_copy/.codex`. |
 | `paths.backup_root` | Local promotion rollback storage; default `~/.codex-backups`. |
 | `paths.checkout` | Local cache for the latest upload and pinned snapshots. The toolkit creates it when needed. |
-| `repository.repo_id` | Private dataset ID in `OWNER/DATASET` form. |
+| `repository.dataset_id` | Private dataset ID in `OWNER/DATASET` form. |
 | `repository.branch` | Shared backup branch; default `main`. |
 | `repository.keep` | Number of snapshot directories retained at the branch tip; default `5`. |
 | `repository.timestamp_utc_offset_minutes` | Snapshot timestamp offset; default `0` (UTC). Use `480` for UTC+8. Keep it consistent across machines sharing a branch. |

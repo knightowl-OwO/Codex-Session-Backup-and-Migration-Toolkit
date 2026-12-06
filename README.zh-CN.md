@@ -86,12 +86,12 @@ hf auth whoami
 checkout = "~/.codex-session-backup-cache"
 
 [repository]
-repo_id = "ACCOUNT/PRIVATE-DATASET"
+dataset_id = "ACCOUNT/PRIVATE-DATASET"
 ```
 
-请把专用缓存目录放在公开工具目录之外。完整配置可参考 [config.example.toml](config.example.toml)。
 
-已有的 Git 配置仍可使用 `repository.url` 和原来的本地克隆。切换到 Hugging Face 时，把 `url` 换成 `repo_id`，并为 `paths.checkout` 指定新的缓存目录。已从 Git 准备的测试副本仍绑定原来的提交。要替换该副本时，再用 Hugging Face 配置运行 `prepare`。
+
+让 `paths.checkout` 继续指向现有的本地备份目录。Hugging Face 会在同一个目录中保存缓存，不会读取或更新目录里的 Git 元数据。无需删除旧目录，也不用新建第二个目录。把 `repository.url` 改为 `repository.dataset_id` 即可。工具不会再使用旧 Git 远程仓库。如果测试副本之前由 Git 准备，先从 Hugging Face 重新运行 `prepare`，再继续修复。完整配置可参考 [config.example.toml](config.example.toml)。
 
 | 配置项 | 默认值或用途 |
 | --- | --- |
@@ -99,7 +99,7 @@ repo_id = "ACCOUNT/PRIVATE-DATASET"
 | `paths.test_home` | 准备好的测试副本，默认 `~/.codex_copy/.codex`。 |
 | `paths.backup_root` | 正式切换时保存旧数据的位置，默认 `~/.codex-backups`。 |
 | `paths.checkout` | 保存最新上传副本和已固定快照的本地缓存目录，工具会按需创建。 |
-| `repository.repo_id` | 私有数据集 ID，格式为 `OWNER/DATASET`。 |
+| `repository.dataset_id` | 私有数据集 ID，格式为 `OWNER/DATASET`。 |
 | `repository.branch` | 两台机器共用的备份分支，默认 `main`。 |
 | `repository.keep` | 分支最新提交中保留的快照目录数，默认 `5`。 |
 | `repository.timestamp_utc_offset_minutes` | 快照时间戳的 UTC 偏移，默认 `0`；UTC+8 可填 `480`。共用分支的机器应保持一致。 |

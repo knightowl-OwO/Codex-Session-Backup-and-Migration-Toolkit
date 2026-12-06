@@ -20,8 +20,7 @@ from backup_codex_sessions import backup
 from codex_desktop import Desktop, suspend_windows_sandbox, windows_admin, windows_sandbox
 from codex_session_common import (
     DATABASES, DEFAULT_CONFIG, LOG_DIRECTORIES, PROJECT, SESSION_FILES, SNAPSHOT_NAME,
-    Repository, check_database, connect, directory_lock, is_redirected, load_config,
-    rollout_relative, snapshot_member,
+    check_database, connect, directory_lock, is_redirected, load_config, rollout_relative,
 )
 from hf_snapshot_repository import HuggingFaceRepository
 from prepare_codex_copy import capture_runtime_links, install_runtime_links, stage_copy
@@ -40,82 +39,19 @@ def require_formal(config):
 
 
 def select_snapshot(repo, name):
-    if isinstance(repo, HuggingFaceRepository):
-        return repo.select(name)
-    if not repo.has_ref(repo.ref):
-        raise ValueError(f"No remote branch {repo.config.branch!r} in the backup repository.")
-    revision = repo.output("rev-parse", repo.ref)
-    choices = [
-        item for item in repo.output("ls-tree", "-d", "--name-only", revision).splitlines()
-        if SNAPSHOT_NAME.fullmatch(item)
-    ]
-    if name is None:
-        if not choices:
-            raise ValueError(f"No snapshot directories on {repo.config.branch}.")
-        return revision, max(choices)
-    if not SNAPSHOT_NAME.fullmatch(name):
-        raise ValueError("Specify a snapshot named codex-git-YYYYMMDD-HHMMSS.")
-    if name in choices:
-        return revision, name
-    for candidate in repo.output("log", "--format=%H", repo.ref, "--", name).splitlines():
-        if repo.output("ls-tree", "-d", "--name-only", candidate, "--", name) == name:
-            return candidate, name
-    raise ValueError(f"Snapshot not found in {repo.config.branch}: {name}")
+    return repo.select(name)
 
 
 def extract_snapshot(repo, revision, name, staging):
-    if isinstance(repo, HuggingFaceRepository):
-        return repo.extract(revision, name, staging)
-    # Read committed bytes, including files subject to export-ignore or checkout EOL conversion.
-    git = ["git", "-C", str(repo.path)]
-    tree = subprocess.check_output([*git, "ls-tree", "-rz", "--full-tree", revision, "--", name])
-    with subprocess.Popen([*git, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
-        try:
-            for entry in tree.split(b"\0"):
-                if not entry:
-                    continue
-                header, raw_path = entry.split(b"\t", 1)
-                mode, kind, oid = header.split()
-                relative = snapshot_member(name, raw_path.decode("utf-8"))
-                if relative is None:
-                    continue
-                if mode not in (b"100644", b"100755") or kind != b"blob":
-                    raise ValueError(f"Unexpected snapshot entry: {relative}")
-                process.stdin.write(oid + b"\n")
-                process.stdin.flush()
-                reply = process.stdout.readline().split()
-                if len(reply) != 3 or reply[:2] != [oid, b"blob"]:
-                    raise ValueError(f"Missing committed blob for {relative}")
-                left = int(reply[2])
-                path = staging.joinpath(*relative.parts)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with path.open("xb") as target:
-                    while left:
-                        chunk = process.stdout.read(min(left, 1024 * 1024))
-                        if not chunk:
-                            raise ValueError(f"Incomplete committed blob for {relative}")
-                        target.write(chunk)
-                        left -= len(chunk)
-                if process.stdout.read(1) != b"\n":
-                    raise ValueError(f"Invalid Git blob boundary for {relative}")
-            process.stdin.close()
-            if process.wait():
-                raise subprocess.CalledProcessError(process.returncode, process.args)
-        except BaseException:
-            if process.poll() is None:
-                process.kill()
-            raise
-    return staging / name
+    return repo.extract(revision, name, staging)
 
 
 def prepare(config, version):
     require_formal(config)
-    repo = HuggingFaceRepository(config) if config.repo_id else Repository(config)
+    repo = HuggingFaceRepository(config)
     with directory_lock(config.formal), directory_lock(config.test_lock), directory_lock(repo.path):
         desktop = Desktop(config)
         desktop.require_test_idle()
-        if not config.repo_id:
-            repo.fetch()
         revision, name = select_snapshot(repo, version)
         print(f"Preparing {name} from {revision}", flush=True)
         config.test.parent.mkdir(parents=True, exist_ok=True)

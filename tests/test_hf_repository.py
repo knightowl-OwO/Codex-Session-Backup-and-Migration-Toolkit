@@ -8,11 +8,13 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from backup_codex_sessions import backup
+from huggingface_hub.errors import RemoteEntryNotFoundError
 from codex_session_common import Config
 from hf_snapshot_repository import HuggingFaceRepository
 
 HEAD = "a" * 40
 PARENT = "b" * 40
+INTERMEDIATE = "c" * 40
 FIRST = "codex-git-20260101-000000"
 SECOND = "codex-git-20260102-000000"
 DATASET = "fixture/session-backups"
@@ -25,12 +27,16 @@ class HuggingFaceSnapshots(unittest.TestCase):
         root = Path(temp.name).resolve()
         self.config = Config(
             root / "formal", root / "test", root / "rollback", root / "cache",
-            f"https://huggingface.co/datasets/{DATASET}", "main", 1, 0, repo_id=DATASET,
+            DATASET, "main", 1, 0,
         )
         self.config.formal.mkdir()
         self.repo = HuggingFaceRepository(self.config)
         self.repo.api = Mock()
         self.repo.api.dataset_info.return_value = SimpleNamespace(private=True, sha=HEAD)
+
+    def test_reuses_existing_checkout_with_inert_git_metadata(self):
+        (self.repo.path / ".git").mkdir(parents=True)
+        self.repo.check_cache_location()
 
     def test_choose_latest_or_find_expired_snapshot_at_its_commit(self):
         self.repo.api.list_repo_tree.return_value = [
@@ -38,15 +44,25 @@ class HuggingFaceSnapshots(unittest.TestCase):
             SimpleNamespace(path=SECOND),
         ]
         self.repo.api.list_repo_commits.return_value = [
-            SimpleNamespace(commit_id=HEAD), SimpleNamespace(commit_id=PARENT),
+            SimpleNamespace(commit_id=HEAD),
+            SimpleNamespace(commit_id=INTERMEDIATE),
+            SimpleNamespace(commit_id=PARENT),
         ]
-        self.repo.api.get_paths_info.return_value = [SimpleNamespace(path=FIRST)]
+        class MissingSnapshot(RemoteEntryNotFoundError):
+            def __init__(self):
+                Exception.__init__(self, "Snapshot is absent from this revision.")
+
+        self.repo.api.get_paths_info.side_effect = [
+            MissingSnapshot(), [SimpleNamespace(path=FIRST)],
+        ]
 
         self.assertEqual(self.repo.select(None), (HEAD, SECOND))
         self.assertEqual(self.repo.select(SECOND), (HEAD, SECOND))
         self.assertEqual(self.repo.select(FIRST), (PARENT, FIRST))
-        self.repo.api.get_paths_info.assert_called_once_with(
-            DATASET, FIRST, revision=PARENT, repo_type="dataset",
+        self.assertEqual(self.repo.api.get_paths_info.call_count, 2)
+        self.assertEqual(
+            [call.kwargs["revision"] for call in self.repo.api.get_paths_info.call_args_list],
+            [INTERMEDIATE, PARENT],
         )
 
     @unittest.skipUnless(find_spec("huggingface_hub"), "huggingface_hub not installed")
